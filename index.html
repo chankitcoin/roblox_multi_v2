@@ -195,7 +195,7 @@ function renderSmall(sw, sizes) {
   if (!sw) return;
   smallOn = sw.enabled; $('small').classList.toggle('on', smallOn);
   const sel = $('smallSize');
-  if (!sel.options.length) sel.innerHTML = (sizes || []).map((z, i) => `<option value="${z}">${z.replace('x', '×')}${i ? '' : ' (เล็กสุด)'}</option>`).join('');
+  if (!sel.options.length) sel.innerHTML = (sizes || []).map(z => `<option value="${z}">${z.replace('x', '×')}${z === '816x638' ? ' (เล็กสุดที่ Roblox ยอมเอง)' : ''}</option>`).join('');
   if (document.activeElement !== sel) sel.value = sw.size;
   sel.disabled = !smallOn;
 }

@@ -335,14 +335,15 @@ def update_blocker():
     return None
 
 
-# Roblox ไม่ยอมให้หน้าต่างเล็กกว่า 816x638 (สั่งเล็กกว่านี้จะถูกขยายเป็นขนาดนี้ แล้วจอที่เรียงไว้จะซ้อนกัน)
-WINDOW_SIZES = ("816x638", "1024x768", "1280x720")
+# Roblox ไม่ยอมให้หน้าต่างเล็กกว่า 816x638 เอง แต่ window_util ตั้งขนาดข้ามข้อจำกัดนี้ได้ (ขนาดเล็กกว่าจึงใช้ได้)
+WINDOW_SIZES = ("1280x720", "1024x768", "816x638", "800x600", "600x450", "400x300", "300x240")
+DEFAULT_WINDOW_SIZE = "816x638"
 
 
 def small_window_setting():
     """{"enabled": bool, "size": "800x600"} — ย่อจอที่เปิดใหม่เป็นหน้าต่างเล็ก (Roblox ตั้งค่าเริ่มเป็นเต็มจอ)"""
     sw = load_settings().get("smallWindow") or {}
-    size = sw.get("size") if sw.get("size") in WINDOW_SIZES else WINDOW_SIZES[0]
+    size = sw.get("size") if sw.get("size") in WINDOW_SIZES else DEFAULT_WINDOW_SIZE
     return {"enabled": sw.get("enabled", True), "size": size}
 
 

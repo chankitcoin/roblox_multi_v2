@@ -92,7 +92,36 @@ class WINDOWPLACEMENT(ctypes.Structure):
 u32.GetWindowPlacement.argtypes = [wt.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
 u32.SetWindowPlacement.argtypes = [wt.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
 u32.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, ctypes.c_void_p, wt.UINT]
+u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 SW_SHOWNORMAL, SW_SHOWMINNOACTIVE = 1, 7
+# SWP_NOSENDCHANGING ข้าม WM_WINDOWPOSCHANGING ที่ Windows ใช้บังคับขนาดเล็กสุดของ Roblox (816x638)
+# จึงย่อหน้าต่างเล็กกว่านั้นได้ (SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)
+_FORCE_FLAGS = 0x0004 | 0x0010 | 0x0200 | 0x0400
+
+
+def _force_rect(hwnd, x, y, w, h, tries=5, wait=0.15):
+    """ตั้งขนาดหน้าต่างตรงๆ แม้เล็กกว่าขนาดเล็กสุดที่ Roblox ยอม
+    หลังคืนจอ/ตั้งขนาด หน้าต่างอาจขยายตัวเองกลับอีกรอบ จึงเช็คซ้ำจนขนาดนิ่ง"""
+    r = wt.RECT()
+    for _ in range(tries):
+        u32.GetWindowRect(hwnd, ctypes.byref(r))
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (x, y, w, h):
+            return True
+        u32.SetWindowPos(hwnd, None, x, y, w, h, _FORCE_FLAGS)
+        time.sleep(wait)
+    return False
+
+
+def restore(hwnd):
+    """คืนจอที่พับไว้: Windows ขยายจอที่เล็กกว่าขนาดเล็กสุดกลับเป็น 816x638 ตอนคืนจอ จึงตั้งขนาดเดิมซ้ำ"""
+    wp = WINDOWPLACEMENT()
+    wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+    u32.GetWindowPlacement(hwnd, ctypes.byref(wp))
+    u32.ShowWindow(hwnd, SW_RESTORE)
+    if wp.showCmd != 3:  # SW_SHOWMAXIMIZED: จอเต็มจอไม่ต้องตั้งขนาด
+        n = wp.rcNormalPosition
+        _force_rect(hwnd, n.left, n.top, n.right - n.left, n.bottom - n.top)
 
 
 def work_area():
@@ -122,8 +151,12 @@ def place_window(pid, rect, minimize=False):
     x, y, w, h = rect
     wp.rcNormalPosition = wt.RECT(x, y, x + w, y + h)
     wp.flags = 0
-    wp.showCmd = SW_SHOWMINNOACTIVE if minimize else SW_SHOWNORMAL
-    return bool(u32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+    wp.showCmd = SW_SHOWNORMAL
+    ok = bool(u32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+    _force_rect(hwnd, x, y, w, h)  # SetWindowPlacement ขยายจอที่เล็กกว่า 816x638 กลับ จึงตั้งซ้ำ
+    if minimize:
+        u32.ShowWindow(hwnd, SW_SHOWMINNOACTIVE)  # Windows จำขนาดตอนพับไว้ คืนจอด้วย restore()
+    return ok
 
 
 def prepare_when_ready(pid, rect=None, minimize=True, timeout=40, settle=2.0):
@@ -173,7 +206,7 @@ def focus(pid):
     if not hwnd:
         raise LookupError(f"ไม่พบหน้าต่างของ PID {pid}")
     if u32.IsIconic(hwnd):
-        u32.ShowWindow(hwnd, SW_RESTORE)
+        restore(hwnd)
     return _bring_front(hwnd)
 
 
@@ -186,7 +219,7 @@ def show_many(pids, show=True):
             continue
         if show:
             if u32.IsIconic(hwnd):
-                u32.ShowWindow(hwnd, SW_RESTORE)
+                restore(hwnd)
             _bring_front(hwnd)
         elif not u32.IsIconic(hwnd):
             u32.ShowWindow(hwnd, SW_MINIMIZE)
@@ -239,7 +272,7 @@ def nudge_windows(pids, scans, on_each=None):
                 continue
             was_min = bool(u32.IsIconic(hwnd))
             if was_min:
-                u32.ShowWindow(hwnd, SW_RESTORE)
+                restore(hwnd)
                 time.sleep(0.25)
             _bring_front(hwnd)
             time.sleep(0.3)
