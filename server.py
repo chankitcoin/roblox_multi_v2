@@ -1202,6 +1202,8 @@ def status():
         acc = account_for_pid(p["pid"])
         p["account"] = {"userId": acc["userId"], "username": acc["username"], "displayName": acc["displayName"], "note": acc["note"]} if acc else None
         p["slot"] = slots.get(acc["userId"]) if acc else None
+        kb = re.sub(r"\D", "", p.get("memory") or "")  # tasklist ให้มาเป็น "130,988 K"
+        p["memMB"] = round(int(kb) / 1024) if kb else None
         p["gpuMB"], p["gpuSharedMB"] = gpu_mem.usage_mb(p["pid"])
         p["ramLimit"] = ram_limit_for(acc["userId"] if acc else None, limits)
         procs.append(p)

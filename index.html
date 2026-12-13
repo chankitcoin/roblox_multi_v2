@@ -678,7 +678,7 @@ async function doRefresh() {
     <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
     <td>${p.account ? groupCell(p.account.userId) : ''}</td>
-    <td class="num">${esc(p.memory)}${gpuLine(p)}<br>${ramCell(p, s.ramLimits || {})}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
+    <td class="num">${p.memMB != null ? `RAM ${p.memMB.toLocaleString()} MB` : esc(p.memory)}${gpuLine(p)}<br>${ramCell(p, s.ramLimits || {})}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
     <td><div class="acts">
       ${p.window ? `<button onclick="focusPid(${p.pid})">แสดงจอ</button>` : ''}
       ${p.window ? `<button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>`
