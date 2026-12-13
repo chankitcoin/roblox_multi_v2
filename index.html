@@ -59,6 +59,7 @@
   .afkbar { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 12px; font-size:14px; }
   .afkbar select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; font:inherit; }
   .afkbar button { padding:5px 12px; font-size:13px; }
+  .ramsel { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 4px; font:inherit; font-size:12px; margin-top:3px; }
   .afkinfo { color:var(--dim); font-size:13px; margin-left:auto; }
   .pill.run { background:#4f8cff26; color:#7aa7ff; }
   small.pid { display:block; color:var(--dim); font-size:11.5px; margin-top:2px; }
@@ -160,8 +161,21 @@
     <button onclick="api('/api/afk/run', {}, true); toast('กำลังกันทุกจอ…')">กันตอนนี้</button>
     <span id="afkInfo" class="afkinfo"></span>
   </div>
+  <div class="bar afkbar">
+    <div id="ramAuto" class="toggle" style="margin-left:0" onclick="toggleRam('autoTrim')" title="ย้ายหน่วยความจำที่จอไม่ได้ใช้ออกจาก RAM เป็นระยะ จอยังเล่นต่อได้ปกติ"><div class="sw"></div><span>เคลียร์ RAM อัตโนมัติ</span></div>
+    <label>ทุก <select id="ramInterval" onchange="setRam({interval:+this.value})"></select> นาที</label>
+    <div id="ramSkip" class="toggle" style="margin-left:0" onclick="toggleRam('skipActive')" title="ไม่เคลียร์จอที่กำลังเล่นอยู่ (หน้าต่างด้านหน้า) กันกระตุก"><div class="sw"></div><span>ข้ามจอที่กำลังเล่น</span></div>
+    <label title="RAM สูงสุดที่แต่ละจอใช้ได้ ส่วนเกินถูกย้ายไป pagefile (ตั้งต่ำเกินไปเกมจะกระตุก) ตั้งแยกรายจอได้ในตารางด้านล่าง">จำกัด RAM ต่อจอ <select id="ramDefault" onchange="setRam({defaultLimit:+this.value})"></select></label>
+    <button onclick="api('/api/ram/trim', {}, true); toast('กำลังเคลียร์ RAM ทุกจอ…')">เคลียร์ RAM ตอนนี้</button>
+    <span id="ramInfo" class="afkinfo"></span>
+  </div>
+  <div class="bar afkbar">
+    <div id="gpu" class="toggle" style="margin-left:0" onclick="toggleGpu()" title="กราฟิกต่ำสุด เท็กซ์เจอร์ต่ำสุด ปิดเงา/AA/Post-FX/หญ้า และจำกัด FPS ให้แต่ละจอใช้ GPU และ RAM น้อยลง (มีผลกับจอที่เปิดใหม่)"><div class="sw"></div><span>โหมดประหยัด GPU</span></div>
+    <label>จำกัด FPS <select id="gpuFps" onchange="api('/api/gpu',{fps:+this.value},true)"></select></label>
+    <span class="afkinfo">มีผลกับจอที่เปิดใหม่ (จอที่เปิดอยู่ต้องปิดแล้วเปิดใหม่)</span>
+  </div>
   <table>
-    <thead><tr><th style="width:60px">จอ</th><th>PID</th><th>บัญชี</th><th>กลุ่ม</th><th class="num">หน่วยความจำ</th><th>สถานะ Event</th><th></th></tr></thead>
+    <thead><tr><th style="width:60px">จอ</th><th>PID</th><th>บัญชี</th><th>กลุ่ม</th><th class="num">หน่วยความจำ / จำกัด</th><th>สถานะ Event</th><th></th></tr></thead>
     <tbody id="rows"><tr><td colspan="7" class="empty">กำลังโหลด…</td></tr></tbody>
   </table>
 
@@ -206,6 +220,37 @@ function toggleMinimize() { minimizeOn = !minimizeOn; $('minimize').classList.to
 let afkOn = true;
 function setAfk(body) { api('/api/afk', body, true); }
 function toggleAfk() { afkOn = !afkOn; $('afk').classList.toggle('on', afkOn); setAfk({ enabled: afkOn }); }
+let gpuOn = false;
+function toggleGpu() { gpuOn = !gpuOn; $('gpu').classList.toggle('on', gpuOn); api('/api/gpu', { enabled: gpuOn }, true); }
+function renderGpu(g) {
+  if (!g) return;
+  gpuOn = g.enabled; $('gpu').classList.toggle('on', gpuOn);
+  if (!$('gpuFps').options.length) $('gpuFps').innerHTML = g.fpsChoices.map(v => `<option value="${v}">${v}</option>`).join('');
+  if (document.activeElement !== $('gpuFps')) $('gpuFps').value = g.fps;
+}
+let ramState = null;
+const mbLabel = mb => mb ? (mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`) : 'ไม่จำกัด';
+function setRam(body) { api('/api/ram', body, true); }
+function toggleRam(k) { if (!ramState) return; ramState[k] = !ramState[k]; $(k === 'autoTrim' ? 'ramAuto' : 'ramSkip').classList.toggle('on', ramState[k]); setRam({ [k]: ramState[k] }); }
+function renderRam(r) {
+  if (!r) return;
+  ramState = r;
+  $('ramAuto').classList.toggle('on', r.autoTrim); $('ramSkip').classList.toggle('on', r.skipActive);
+  if (!$('ramInterval').options.length) $('ramInterval').innerHTML = r.intervals.map(v => `<option value="${v}">${v}</option>`).join('');
+  if (!$('ramDefault').options.length) $('ramDefault').innerHTML = r.limits.map(v => `<option value="${v}">${mbLabel(v)}</option>`).join('');
+  if (document.activeElement !== $('ramInterval')) $('ramInterval').value = r.interval;
+  if (document.activeElement !== $('ramDefault')) $('ramDefault').value = r.defaultLimit;
+  const fmt = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  $('ramInfo').textContent = [r.autoTrim && r.nextIn != null ? `รอบถัดไปใน ${fmt(r.nextIn)}` : '',
+    r.lastRun ? `ล่าสุด ${r.lastRun} (${r.lastCount} จอ คืน ~${Math.round(r.lastFreed / 1048576)} MB)` : ''].filter(Boolean).join(' · ');
+}
+function ramCell(p, limits) {
+  if (!p.account || !p.window) return p.ramLimit ? `<small style="color:var(--dim)">≤ ${mbLabel(p.ramLimit)}</small>` : '';
+  const uid = String(p.account.userId), own = uid in limits ? String(limits[uid]) : '';
+  const opts = [`<option value="">ค่ารวม (${mbLabel(ramState ? ramState.defaultLimit : 0)})</option>`]
+    .concat((ramState ? ramState.limits : []).map(v => `<option value="${v}" ${own === String(v) ? 'selected' : ''}>${mbLabel(v)}</option>`));
+  return `<select class="ramsel" title="จำกัด RAM ของบัญชีนี้" onchange="api('/api/ram/limit',{userId:'${esc(uid)}',mb:this.value===''?null:+this.value},true);this.blur()">${opts.join('')}</select>`;
+}
 function renderAfk(a) {
   if (!a) return;
   afkOn = a.enabled; $('afk').classList.toggle('on', afkOn);
@@ -599,6 +644,8 @@ async function doRefresh() {
   }
 
   renderAfk(s.afk);
+  renderRam(s.ram);
+  renderGpu(s.gpu);
   renderSmall(s.smallWindow, s.windowSizes);
   minimizeOn = s.minimize !== false; $('minimize').classList.toggle('on', minimizeOn);
   const m = s.mutex || {}, me = $('mutex');
@@ -619,12 +666,13 @@ async function doRefresh() {
   // จอที่เปิดอยู่
   const nWin = s.procs.filter(p => p.window).length, nBg = s.procs.length - nWin;
   $('procCount').textContent = s.procs.length ? `${nWin} จอ${nBg ? ` · เบื้องหลัง ${nBg} โปรเซส` : ''}` : '';
-  if (!pickingGroup) $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
+  const ramFocus = document.activeElement && document.activeElement.classList.contains('ramsel');
+  if (!pickingGroup && !ramFocus) $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
     <tr class="${p.window ? '' : 'bg'}" title="${p.window ? '' : 'โปรเซสที่ Roblox ทิ้งไว้เบื้องหลังหลังปิดจอ ไม่มีหน้าต่าง ถ้ายังมีจออื่นเปิดอยู่ การปิดทีละตัวอาจทำให้ Roblox ค้าง (ปลอดภัยที่สุดคือกด ปิดทุกจอ)'}"><td>${!p.window ? '<span class="slot">–</span>' : p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
     <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
     <td>${p.account ? groupCell(p.account.userId) : ''}</td>
-    <td class="num">${esc(p.memory)}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
+    <td class="num">${esc(p.memory)}<br>${ramCell(p, s.ramLimits || {})}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
     <td><div class="acts">
       ${p.window ? `<button onclick="focusPid(${p.pid})">แสดงจอ</button>` : ''}
       ${p.window ? `<button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>`

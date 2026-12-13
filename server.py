@@ -15,9 +15,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import accounts
 import anti_afk
+import gpu_saver
 import handle_closer as hc
 import mutex_guard
 import proxy_util
+import ram_util
 import window_util
 
 HOST, PORT = "127.0.0.1", 8787
@@ -452,6 +454,46 @@ def update_blocker():
 # Roblox ไม่ยอมให้หน้าต่างเล็กกว่า 816x638 เอง แต่ window_util ตั้งขนาดข้ามข้อจำกัดนี้ได้ (ขนาดเล็กกว่าจึงใช้ได้)
 WINDOW_SIZES = ("1280x720", "1024x768", "816x638", "800x600", "600x450", "400x300", "300x240")
 DEFAULT_WINDOW_SIZE = "816x638"
+
+
+# ---- RAM ----
+# settings.json: "ram": {autoTrim, interval, skipActive, defaultLimit}, "ramLimits": {userId: MB (0 = ไม่จำกัด)}
+def ram_limits():
+    return load_settings().get("ramLimits", {})
+
+
+def ram_limit_for(uid, limits=None):
+    """ค่าจำกัด RAM (MB) ของบัญชี: ค่าที่ตั้งเฉพาะบัญชี ถ้าไม่มีใช้ค่ารวม (0 = ไม่จำกัด)"""
+    limits = ram_limits() if limits is None else limits
+    if uid is not None and str(uid) in limits:
+        return limits[str(uid)]
+    return ram_util.state["defaultLimit"]
+
+
+def ram_windows():
+    """{pid: userId} ของจอ Roblox ที่มีหน้าต่าง (ไม่ยุ่งกับโปรเซสเบื้องหลัง)"""
+    pids = [p["pid"] for p in hc.list_roblox()]
+    out = {}
+    for pid in window_util.main_windows(pids):
+        acc = account_for_pid(pid)
+        out[pid] = acc["userId"] if acc else None
+    return out
+
+
+# ---- โหมดประหยัด GPU ----
+# settings.json: "gpuSaver": {enabled, fps, backup: คุณภาพกราฟิกเดิมของผู้ใช้ (คืนตอนปิดโหมด)}
+def gpu_setting():
+    g = load_settings().get("gpuSaver") or {}
+    fps = g.get("fps") if g.get("fps") in gpu_saver.FPS_CHOICES else 30
+    return {"enabled": bool(g.get("enabled")), "fps": fps}
+
+
+def prepare_gpu():
+    """ก่อนเปิดจอใหม่: ใส่ค่ากราฟิกต่ำ (Roblox อ่านตอนเริ่มจอ และอาจติดตั้งเวอร์ชันใหม่ที่ยังไม่มีแฟล็ก)"""
+    g = gpu_setting()
+    if g["enabled"]:
+        gpu_saver.apply_flags(True, g["fps"])
+        gpu_saver.set_quality(gpu_saver.LOW_QUALITY)
 
 
 def small_window_setting():
@@ -956,6 +998,10 @@ def launch_one(user_id, target, force=False, verify=False, gen=None, qid=None):
         set_start_window(layout_rect(user_id) if small_window_setting()["enabled"] else None)
     except Exception as ex:
         log(f"ตั้งค่าขนาดจอของ Roblox ไม่ได้ ({ex})")
+    try:
+        prepare_gpu()
+    except Exception as ex:
+        log(f"ตั้งค่าโหมดประหยัด GPU ไม่ได้ ({ex})")
     if qid is not None:
         _wait_challenge_verified(qid, gen)
         if stuck["since"]:
@@ -1132,6 +1178,7 @@ def roblox_exe():
 def status():
     procs = []
     slots = account_slots()
+    limits = ram_limits()
     listed = hc.list_roblox()
     # Roblox ทิ้งโปรเซสไว้เบื้องหลัง (--launch-to-tray) หลังปิดจอ: ไม่มีหน้าต่าง จึงไม่นับว่าจอเปิดอยู่
     wins = window_util.main_windows([p["pid"] for p in listed])
@@ -1154,6 +1201,7 @@ def status():
         acc = account_for_pid(p["pid"])
         p["account"] = {"userId": acc["userId"], "username": acc["username"], "displayName": acc["displayName"], "note": acc["note"]} if acc else None
         p["slot"] = slots.get(acc["userId"]) if acc else None
+        p["ramLimit"] = ram_limit_for(acc["userId"] if acc else None, limits)
         procs.append(p)
     # เรียงตามลำดับจอ จอที่ไม่รู้บัญชีไปท้าย โปรเซสเบื้องหลังที่ไม่มีหน้าต่างไว้ท้ายสุด
     procs.sort(key=lambda p: (not p["window"], p["slot"] is None, p["slot"] or 0))
@@ -1162,7 +1210,7 @@ def status():
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": mutex_status(procs),
-                "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
+                "afk": anti_afk.public_state(), "ram": ram_util.public_state(), "gpu": dict(gpu_setting(), fpsChoices=gpu_saver.FPS_CHOICES), "ramLimits": limits, "minimize": load_settings().get("minimizeOnLaunch", True),
                 "groups": list_groups(), "proxies": list_proxies(), "accountProxies": account_proxies(), "ownProxies": own_proxies(),
                 "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES,
                 "challenged": sorted(challenged), "verifying": verifying["uid"], "waitVerify": state.get("waitVerify"),
@@ -1537,6 +1585,48 @@ class Handler(BaseHTTPRequestHandler):
                 s = anti_afk.state
                 set_setting("antiAfk", {"enabled": s["enabled"], "interval": s["interval"], "key": s["key"]})
                 return self._json({"ok": True})
+            if self.path == "/api/ram":
+                ram_util.configure(data.get("autoTrim"), data.get("interval"), data.get("skipActive"), data.get("defaultLimit"))
+                set_setting("ram", ram_util.settings())
+                return self._json({"ok": True})
+            if self.path == "/api/gpu":
+                old = load_settings().get("gpuSaver") or {}
+                g = gpu_setting()
+                if "enabled" in data:
+                    g["enabled"] = bool(data["enabled"])
+                if data.get("fps") in gpu_saver.FPS_CHOICES:
+                    g["fps"] = data["fps"]
+                backup = old.get("backup")
+                if g["enabled"]:
+                    if backup is None:
+                        backup = gpu_saver.read_quality() or {}
+                    gpu_saver.apply_flags(True, g["fps"])
+                    gpu_saver.set_quality(gpu_saver.LOW_QUALITY)
+                else:
+                    gpu_saver.apply_flags(False, g["fps"])
+                    if backup:
+                        gpu_saver.set_quality(backup)
+                    backup = None
+                set_setting("gpuSaver", dict(g, backup=backup))
+                log(f"โหมดประหยัด GPU: {'เปิด (FPS ' + str(g['fps']) + ', กราฟิกต่ำสุด) มีผลกับจอที่เปิดใหม่' if g['enabled'] else 'ปิด (คืนค่ากราฟิกเดิม) มีผลกับจอที่เปิดใหม่'}")
+                return self._json({"ok": True})
+            if self.path == "/api/ram/trim":
+                ram_util.trim_now()
+                return self._json({"ok": True})
+            if self.path == "/api/ram/limit":
+                # จำกัด RAM ของบัญชีเดียว: mb = null ใช้ค่ารวม, 0 = ไม่จำกัด, ตัวเลข = MB
+                uid, mb = str(data["userId"]), data.get("mb")
+                if mb is not None and int(mb) not in ram_util.LIMITS:
+                    return self._json({"error": "ค่าจำกัด RAM ไม่ถูกต้อง"}, 400)
+                def set_limit(s):
+                    lim = s.setdefault("ramLimits", {})
+                    if mb is None:
+                        lim.pop(uid, None)
+                    else:
+                        lim[uid] = int(mb)
+                update_settings(set_limit)
+                ram_util.wake()
+                return self._json({"ok": True})
             if self.path == "/api/afk/run":
                 anti_afk.run_now()
                 return self._json({"ok": True})
@@ -1598,6 +1688,9 @@ if __name__ == "__main__":
     anti_afk.start(get_pids=lambda: [p["pid"] for p in hc.list_roblox()],
                    is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
                    log=log, settings=load_settings().get("antiAfk"))
+    ram_util.start(get_windows=ram_windows, limit_for=ram_limit_for,
+                   is_busy=lambda: bool(state["queue"]),
+                   log=log, saved=load_settings().get("ram"))
     window_util.keep_small_on_restore(lambda: [p["pid"] for p in hc.list_roblox()])
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=latest_version, daemon=True).start()
