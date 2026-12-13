@@ -313,7 +313,7 @@ function renderGames(games) {
 }
 
 // ---- กลุ่ม ----
-let groups = [], groupFilter = null, groupsJson = '', accList = [];
+let groups = [], groupFilter = null, groupsJson = '', accList = [], accData = [];
 const groupsOf = uid => groups.filter(g => g.userIds.includes(uid));
 async function createGroup() {
   const name = prompt(selected.size ? `ชื่อกลุ่มใหม่ (ใส่บัญชีที่เลือกไว้ ${selected.size} บัญชีเข้ากลุ่มด้วย)` : 'ชื่อกลุ่มใหม่');
@@ -492,8 +492,15 @@ function pick(el) { el.checked ? selected.add(+el.dataset.id) : selected.delete(
 function play(onlySelected, ids) {
   const target = $('target').value.trim();
   if (!target) { toast('ใส่ลิงก์เกมหรือ Place ID ก่อน'); $('target').focus(); return; }
-  const userIds = ids || (onlySelected ? [...selected] : []);
+  let userIds = ids || (onlySelected ? [...selected] : []);
   if (onlySelected && !userIds.length) { toast('ยังไม่ได้เลือกบัญชี'); return; }
+  if (!onlySelected && !ids) {
+    // เปิดทุกบัญชี: ข้ามบัญชีที่มีจอเปิดอยู่แล้ว (เปิดซ้ำ Roblox จะเตะจอเดิมออก) และบัญชีที่ต้องล็อกอินใหม่/โดนแบน
+    userIds = accData.filter(a => a.valid && !running[a.userId]).map(a => a.userId);
+    const skip = accData.length - userIds.length;
+    if (!userIds.length) { toast('ไม่มีบัญชีให้เปิด — ทุกบัญชีที่ใช้ได้เปิดอยู่แล้ว'); return; }
+    if (skip && !confirm(`เปิด ${userIds.length} บัญชี?\n\nข้าม ${skip} บัญชีที่เปิดอยู่แล้วหรือใช้ไม่ได้`)) return;
+  }
   api('/api/play', { target, userIds }).then(j => {
     if (j && j.updatePending && confirm(j.error + '\n\nเปิดต่อเลยไหม? (จอที่เปิดอยู่จะถูกปิดเพื่ออัปเดต)'))
       api('/api/play', { target, userIds, force: true });
@@ -552,7 +559,7 @@ async function doRefresh() {
   s.procs.forEach(p => { if (p.account && p.window) (running[p.account.userId] ||= []).push(p.pid); });
   const nRun = s.accounts.filter(a => running[a.userId]).length;
   $('accCount').textContent = s.accounts.length ? `${s.accounts.length} บัญชี${nRun ? ` · เปิดอยู่ ${nRun}` : ''}` : '';
-  accList = s.accounts.map(a => a.userId);
+  accList = s.accounts.map(a => a.userId); accData = s.accounts;
   const shown = s.accounts.map((a, i) => ({ ...a, slot: i + 1 }))
     .filter(a => groupFilter === null || groups.find(g => g.id === groupFilter)?.userIds.includes(a.userId));
   if (!document.activeElement?.classList.contains('note') && !pickingGroup && !dragRow && !savingOrder) {

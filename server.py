@@ -1,8 +1,10 @@
 """Roblox Multi — หน้าควบคุมผ่านเว็บ  http://127.0.0.1:8787"""
+import copy
 import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -29,6 +31,31 @@ queue_gen = [0]
 
 class QueueCancelled(Exception):
     pass
+
+
+# จองคิวแบบเช็ค-แล้ว-ตั้งในล็อกเดียว: กดเปิดสองครั้งเร็วๆ ต้องไม่ได้สองคิววิ่งพร้อมกัน (คุกกี้จะทับกัน)
+queue_lock = threading.Lock()
+_queue_claim = [None]
+
+
+def claim_queue(text):
+    """จองคิว คืน token ถ้าจองได้ / None ถ้ามีคิวอื่นอยู่"""
+    with queue_lock:
+        if state["queue"]:
+            return None
+        token = _queue_claim[0] = object()
+        state["queue"] = text
+        return token
+
+
+def release_queue(token):
+    """คืนคิวที่จองไว้แต่ไม่ได้เริ่ม (เช่นติดเงื่อนไข) — ไม่ยุ่งถ้ามีคนอื่นจองต่อไปแล้ว"""
+    with queue_lock:
+        if _queue_claim[0] is token:
+            _queue_claim[0] = None
+            state["queue"] = None
+
+
 done_pids = set()
 lock = threading.Lock()
 
@@ -51,6 +78,26 @@ def close_pid(pid):
         done_pids.add(pid)
         log(f"PID {pid}: ปิด {closed[0]['name'].split(chr(92))[-1]} แล้ว")
     return closed
+
+
+def close_pending(pids, on_error=None):
+    """ปิด Event ของทุกจอที่ยังไม่เสร็จ โดยอ่านตาราง handle ของทั้งเครื่องแค่รอบเดียว
+    (เดิมอ่านใหม่ทุกจอทุกรอบ: โปรเซสที่ไม่มี Event เช่นโหมด tray ไม่เคยเข้า done_pids จึงโดนสแกนซ้ำตลอด)
+    เรียก close_pid เฉพาะจอที่เจอ Event จริง — on_error(pid, ex) ถ้าเปิดโปรเซสไม่ได้/ปิดไม่ได้"""
+    todo = [pid for pid in pids if pid not in done_pids]
+    if not todo:
+        return
+    found = hc.find_singleton_handles_many(todo)
+    for pid in todo:
+        try:
+            hs = found.get(pid) or []
+            if isinstance(hs, Exception):
+                raise hs
+            if any(h[2].endswith("ROBLOX_singletonEvent") for h in hs):
+                close_pid(pid)
+        except Exception as ex:
+            if on_error:
+                on_error(pid, ex)
 
 
 def account_slots():
@@ -157,28 +204,67 @@ def auto_loop():
             try:
                 alive = {p["pid"] for p in hc.list_roblox()}
                 done_pids.intersection_update(alive)
-                for pid in alive - done_pids:
-                    try:
-                        close_pid(pid)
-                    except Exception as ex:
-                        log(f"PID {pid}: {ex}")
-                        done_pids.add(pid)  # กันวนแจ้ง error ซ้ำ
+
+                def failed(pid, ex):
+                    log(f"PID {pid}: {ex}")
+                    done_pids.add(pid)  # กันวนแจ้ง error ซ้ำ
+                close_pending(alive, failed)
             except Exception as ex:
                 log(f"auto: {ex}")
         time.sleep(2)
 
 
+# อ่าน/เขียน settings.json ทีละเธรด: หลายเธรด (หน้าเว็บ, คิวเปิดจอ) อ่าน-แก้-เขียนพร้อมกันได้
+# ห้ามเรียก log() ระหว่างถือล็อกนี้ (status() ถือ lock ของ log แล้วอ่าน settings -> ล็อกค้างกันได้)
+settings_lock = threading.RLock()
+_settings_good = [None]  # ค่าล่าสุดที่อ่าน/เขียนสำเร็จ ใช้แทนเมื่อไฟล์เสีย
+
+
 def load_settings():
-    try:
-        with open(SETTINGS, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"target": ""}
+    with settings_lock:
+        try:
+            with open(SETTINGS, encoding="utf-8") as f:
+                s = json.load(f)
+            if not isinstance(s, dict):
+                raise ValueError("settings.json ไม่ใช่ object")
+        except FileNotFoundError:
+            return {"target": ""}
+        except Exception as ex:
+            # ไฟล์เสีย: ห้ามคืนค่าว่างแล้วให้คนอื่นบันทึกทับ (กลุ่ม/Proxy/เกมจะหายหมด)
+            if _settings_good[0] is not None:
+                return copy.deepcopy(_settings_good[0])
+            bad = SETTINGS + ".bad"
+            if not os.path.exists(bad):
+                try:
+                    shutil.copyfile(SETTINGS, bad)
+                    print(f"settings.json อ่านไม่ได้ ({ex}) — สำรองไฟล์เดิมไว้ที่ {bad}")
+                except OSError:
+                    pass
+            return {"target": ""}
+        _settings_good[0] = copy.deepcopy(s)
+        return s
 
 
 def save_settings(s):
-    with open(SETTINGS, "w", encoding="utf-8") as f:
-        json.dump(s, f, ensure_ascii=False, indent=2)
+    with settings_lock:
+        tmp = SETTINGS + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(s, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, SETTINGS)  # เขียนเสร็จแล้วค่อยสลับ: ไม่มีใครอ่านเจอไฟล์ครึ่งเดียว
+        _settings_good[0] = copy.deepcopy(s)
+
+
+def update_settings(fn):
+    """อ่าน-แก้-เขียน settings.json ในล็อกเดียว fn(s) แก้ dict s ตรงๆ (ห้ามเรียก log ใน fn) คืนค่าที่ fn คืน"""
+    with settings_lock:
+        s = load_settings()
+        result = fn(s)
+        save_settings(s)
+        return result
+
+
+def set_setting(key, value):
+    update_settings(lambda s: s.__setitem__(key, value))
 
 
 def list_groups():
@@ -190,11 +276,7 @@ def list_groups():
 
 
 def edit_groups(fn):
-    s = load_settings()
-    groups = s.get("groups", [])
-    result = fn(groups)
-    save_settings({**s, "groups": groups})
-    return result
+    return update_settings(lambda s: fn(s.setdefault("groups", [])))
 
 
 def find_group(groups, gid):
@@ -239,15 +321,15 @@ def own_proxies():
 
 def set_own_proxy(user_id, pid):
     """pid None = กลับไปใช้ตามกลุ่ม, 0 = ไม่ใช้ Proxy, อื่นๆ = proxyId"""
-    s = load_settings()
-    if pid not in (None, 0) and pid not in {p["id"] for p in s.get("proxies", [])}:
-        raise ValueError("ไม่พบ Proxy นี้")
-    own = s.get("accountProxy", {})
-    if pid is None:
-        own.pop(str(user_id), None)
-    else:
-        own[str(user_id)] = pid
-    save_settings({**s, "accountProxy": own})
+    def apply(s):
+        if pid not in (None, 0) and pid not in {p["id"] for p in s.get("proxies", [])}:
+            raise ValueError("ไม่พบ Proxy นี้")
+        own = s.setdefault("accountProxy", {})
+        if pid is None:
+            own.pop(str(user_id), None)
+        else:
+            own[str(user_id)] = pid
+    update_settings(apply)
 
 
 def account_proxies():
@@ -271,8 +353,16 @@ def account_proxies():
 
 
 def proxy_for_user(user_id):
+    """URL Proxy ของบัญชี หรือ None = ต่อตรง
+    ถ้าบัญชีถูกตั้งให้ใช้ Proxy แต่ถอดรหัสไม่ได้ ห้ามคืน None (จะต่อตรงแบบเงียบๆ IP จริงหลุด) ให้ error แทน"""
     a = account_proxies().get(user_id)
-    return _proxy_urls().get(a["id"]) if a else None
+    if not a:
+        return None
+    url = _proxy_urls().get(a["id"])
+    if not url:
+        raise proxy_util.ProxyError(f"ถอดรหัส Proxy {a['name']} ไม่ได้ (ย้ายเครื่อง/เปลี่ยน Windows user) "
+                                    f"— ลบ Proxy นี้แล้วเพิ่มใหม่ (ไม่ต่อตรงแทน)")
+    return url
 
 
 def test_proxy(pid):
@@ -634,7 +724,7 @@ class _Challenged(set):
     """userId ที่ Roblox ขอยืนยันตัวตน (หายไปเมื่อเข้าเกมได้ด้วยไอดีตัวเอง) — จำไว้ใน settings.json ข้ามการรีสตาร์ท"""
     def _save(self):
         try:
-            save_settings({**load_settings(), "challenged": sorted(self)})
+            set_setting("challenged", sorted(self))
         except Exception:
             pass
 
@@ -785,11 +875,10 @@ def _wait_safe_to_launch(timeout=30):
                 del _first_seen[pid]
         for pid in alive:
             _first_seen.setdefault(pid, now)
-        for pid in alive - done_pids:
-            try:
-                close_pid(pid)
-            except Exception:
-                pass
+        try:
+            close_pending(alive)
+        except Exception:
+            pass
         # โปรเซสเก่าที่ไม่มี Event เลย (เช่นโหมด tray) ไม่ต้องรอ: ไม่มีที่ให้จอใหม่ไปรวม
         risky = [pid for pid in alive - done_pids if SAFE_AGE <= now - _first_seen[pid] < 30]
         if not risky and now - _last_launch[0] >= LAUNCH_GAP:
@@ -895,12 +984,10 @@ def wait_window(job):
         mine = [pid for pid in new if _pid_owner(pid) == uid]
         if mine:
             last_alive = now
-        for pid in mine:
-            if pid not in done_pids:
-                try:
-                    close_pid(pid)
-                except Exception:
-                    pass
+        try:
+            close_pending(mine)
+        except Exception:
+            pass
         wins = window_util.main_windows(mine + list(job["windowless"]))
         shown = sorted(pid for pid in wins if pid in mine)
         if not shown:
@@ -1103,6 +1190,50 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # _start_verify / _start_play: เรียกตอนจองคิวแล้ว คืน None ถ้าเริ่มคิวแล้ว หรือ (json, code) ถ้าไม่เริ่ม
+    def _start_verify(self, data):
+        # เปิดบัญชีที่ Roblox ขอยืนยันตัวตนใหม่ จอเดียว ให้คุกกี้เป็นของบัญชีนี้ตอนผู้ใช้ยืนยัน
+        uid = int(data["userId"])
+        msg = stuck_blocker() or mutex_blocker() or (verify_blocker() if verifying["uid"] != uid else None)
+        if msg:
+            return {"error": msg}, 409
+        verifying["uid"] = None
+        target = (data.get("target") or load_settings().get("target", "")).strip()
+        accounts.parse_target(target)
+        _kill(window_pids({uid}))  # ไม่ปิดโปรเซสเบื้องหลัง (tray) ของ Roblox
+        threading.Thread(target=run_queue, args=([uid], target, False, True), daemon=True).start()
+        return None
+
+    def _start_play(self, data):
+        msg = stuck_blocker()
+        if msg:
+            return {"error": msg}, 409
+        msg = mutex_blocker()
+        if msg:
+            return {"error": msg, "mutexBlocked": True}, 409
+        msg = verify_blocker()
+        if msg:
+            return {"error": msg}, 409
+        target = (data.get("target") or load_settings().get("target", "")).strip()
+        accounts.parse_target(target)
+        set_setting("target", target)
+        ids = [int(x) for x in data.get("userIds", [])]
+        if not ids:
+            # เปิดทุกบัญชี: ข้ามบัญชีที่มีจอเปิดอยู่แล้ว (เปิดซ้ำ Roblox จะเตะจอเดิมออก) และบัญชีที่ใช้ไม่ได้
+            pids = [p["pid"] for p in hc.list_roblox()]
+            open_uids = {_pid_owner(pid) for pid in window_util.main_windows(pids)}
+            ids = [a["userId"] for a in accounts.list_accounts()
+                   if a.get("valid", True) and a["userId"] not in open_uids]
+            if not ids:
+                return {"error": "ไม่มีบัญชีให้เปิด — ทุกบัญชีที่ใช้ได้เปิดอยู่แล้ว"}, 400
+        if not bool(data.get("force")):
+            msg = update_blocker()
+            if msg:
+                return {"error": msg, "updatePending": True}, 409
+        state["queue"] = f"0/{len(ids)}"
+        threading.Thread(target=run_queue, args=(ids, target, bool(data.get("force"))), daemon=True).start()
+        return None
+
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
@@ -1173,8 +1304,7 @@ class Handler(BaseHTTPRequestHandler):
                 target = (data.get("target") or "").strip()
 
                 def after(_uid):
-                    if target and not state["queue"]:
-                        state["queue"] = "0/1"
+                    if target and claim_queue("0/1"):
                         run_queue([uid], target)
                 accounts.start_login(log, uid, after)
                 return self._json({"ok": True})
@@ -1202,29 +1332,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "valid": st == "ok", "status": st})
             if self.path == "/api/target":
                 accounts.parse_target(data.get("target"))  # ตรวจรูปแบบ
-                save_settings({**load_settings(), "target": data["target"].strip()})
+                set_setting("target", data["target"].strip())
                 return self._json({"ok": True})
             if self.path == "/api/game/save":
                 target = (data.get("target") or "").strip()
                 place_id, link_code = accounts.parse_target(target)
-                info = accounts.game_info(place_id)
-                s = load_settings()
-                games = [g for g in s.get("games", []) if g["target"] != target]
-                games.insert(0, {"target": target, "placeId": place_id, "private": bool(link_code),
-                                 "name": (data.get("name") or "").strip()[:60] or info["name"], "icon": info["icon"]})
-                save_settings({**s, "games": games, "target": target})
-                log(f"บันทึกเกม {games[0]['name']}")
+                info = accounts.game_info(place_id)  # ยิงเน็ต: ทำนอกล็อก settings
+                game = {"target": target, "placeId": place_id, "private": bool(link_code),
+                        "name": (data.get("name") or "").strip()[:60] or info["name"], "icon": info["icon"]}
+
+                def save_game(s):
+                    s["games"] = [game] + [g for g in s.get("games", []) if g["target"] != target]
+                    s["target"] = target
+                update_settings(save_game)
+                log(f"บันทึกเกม {game['name']}")
                 return self._json({"ok": True})
             if self.path == "/api/game/remove":
-                s = load_settings()
-                save_settings({**s, "games": [g for g in s.get("games", []) if g["target"] != data.get("target")]})
+                update_settings(lambda s: s.__setitem__(
+                    "games", [g for g in s.get("games", []) if g["target"] != data.get("target")]))
                 return self._json({"ok": True})
             if self.path == "/api/game/rename":
-                s = load_settings()
-                for g in s.get("games", []):
-                    if g["target"] == data.get("target"):
-                        g["name"] = str(data.get("name", "")).strip()[:60] or g["name"]
-                save_settings(s)
+                def rename_game(s):
+                    for g in s.get("games", []):
+                        if g["target"] == data.get("target"):
+                            g["name"] = str(data.get("name", "")).strip()[:60] or g["name"]
+                update_settings(rename_game)
                 return self._json({"ok": True})
             if self.path == "/api/group/create":
                 name = str(data.get("name", "")).strip()[:40]
@@ -1256,13 +1388,18 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/proxy/add":
                 name = str(data.get("name", "")).strip()[:40]
                 url = proxy_util.parse(data.get("proxy"))
-                s = load_settings()
-                proxies = s.get("proxies", [])
-                if url in _proxy_urls().values():
+
+                def add_proxy(s):
+                    if url in _proxy_urls().values():
+                        return None
+                    proxies = s.setdefault("proxies", [])
+                    new_id = max((p["id"] for p in proxies), default=0) + 1
+                    proxies.append({"id": new_id, "name": name or proxy_util.label(url).split(" ")[0],
+                                    "url": accounts._enc(url)})
+                    return new_id
+                pid = update_settings(add_proxy)
+                if pid is None:
                     return self._json({"error": "มี Proxy นี้อยู่แล้ว"}, 400)
-                pid = max((p["id"] for p in proxies), default=0) + 1
-                proxies.append({"id": pid, "name": name or proxy_util.label(url).split(" ")[0], "url": accounts._enc(url)})
-                save_settings({**s, "proxies": proxies})
                 log(f"เพิ่ม Proxy {proxy_util.label(url)}")
                 threading.Thread(target=test_proxy, args=(pid,), daemon=True).start()
                 return self._json({"ok": True, "id": pid})
@@ -1270,21 +1407,22 @@ class Handler(BaseHTTPRequestHandler):
                 name = str(data.get("name", "")).strip()[:40]
                 if not name:
                     return self._json({"error": "ตั้งชื่อก่อน"}, 400)
-                s = load_settings()
-                for p in s.get("proxies", []):
-                    if p["id"] == int(data["id"]):
-                        p["name"] = name
-                save_settings(s)
+                def rename_proxy(s):
+                    for p in s.get("proxies", []):
+                        if p["id"] == int(data["id"]):
+                            p["name"] = name
+                update_settings(rename_proxy)
                 return self._json({"ok": True})
             if self.path == "/api/proxy/remove":
                 pid = int(data["id"])
-                s = load_settings()
-                s["proxies"] = [p for p in s.get("proxies", []) if p["id"] != pid]
-                for g in s.get("groups", []):
-                    if g.get("proxyId") == pid:
-                        g["proxyId"] = None
-                s["accountProxy"] = {u: p for u, p in s.get("accountProxy", {}).items() if p != pid}
-                save_settings(s)
+
+                def remove_proxy(s):
+                    s["proxies"] = [p for p in s.get("proxies", []) if p["id"] != pid]
+                    for g in s.get("groups", []):
+                        if g.get("proxyId") == pid:
+                            g["proxyId"] = None
+                    s["accountProxy"] = {u: p for u, p in s.get("accountProxy", {}).items() if p != pid}
+                update_settings(remove_proxy)
                 proxy_checks.pop(pid, None)
                 log(f"ลบ Proxy {pid}")
                 return self._json({"ok": True})
@@ -1344,62 +1482,39 @@ class Handler(BaseHTTPRequestHandler):
                 _kill(pids)
                 log(f"ปิดจอกลุ่ม {g['name']} {len(pids)} จอ")
                 return self._json({"ok": True, "count": len(pids)})
-            if self.path == "/api/verify":
-                # เปิดบัญชีที่ Roblox ขอยืนยันตัวตนใหม่ จอเดียว ให้คุกกี้เป็นของบัญชีนี้ตอนผู้ใช้ยืนยัน
-                if state["queue"]:
+            if self.path in ("/api/verify", "/api/play"):
+                # จองคิวก่อนเช็คเงื่อนไข: ระหว่างเช็ค (ยิงเน็ต/ปิดจอ) คำขออื่นต้องเริ่มคิวซ้อนไม่ได้
+                token = claim_queue("0/1")
+                if token is None:
                     return self._json({"error": "กำลังเปิดบัญชีอื่นอยู่ รอสักครู่"}, 409)
-                uid = int(data["userId"])
-                msg = stuck_blocker() or mutex_blocker() or (verify_blocker() if verifying["uid"] != uid else None)
-                if msg:
-                    return self._json({"error": msg}, 409)
-                verifying["uid"] = None
-                target = (data.get("target") or load_settings().get("target", "")).strip()
-                accounts.parse_target(target)
-                _kill(window_pids({uid}))  # ไม่ปิดโปรเซสเบื้องหลัง (tray) ของ Roblox
-                state["queue"] = "0/1"
-                threading.Thread(target=run_queue, args=([uid], target, False, True), daemon=True).start()
-                return self._json({"ok": True})
-            if self.path == "/api/play":
-                if state["queue"]:
-                    return self._json({"error": "กำลังเปิดบัญชีอื่นอยู่ รอสักครู่"}, 409)
-                msg = stuck_blocker()
-                if msg:
-                    return self._json({"error": msg}, 409)
-                msg = mutex_blocker()
-                if msg:
-                    return self._json({"error": msg, "mutexBlocked": True}, 409)
-                msg = verify_blocker()
-                if msg:
-                    return self._json({"error": msg}, 409)
-                target = (data.get("target") or load_settings().get("target", "")).strip()
-                accounts.parse_target(target)
-                save_settings({**load_settings(), "target": target})
-                ids = [int(x) for x in data.get("userIds", [])] or [a["userId"] for a in accounts.list_accounts()]
-                force = bool(data.get("force"))
-                if not force:
-                    msg = update_blocker()
-                    if msg:
-                        return self._json({"error": msg, "updatePending": True}, 409)
-                state["queue"] = f"0/{len(ids)}"
-                threading.Thread(target=run_queue, args=(ids, target, force), daemon=True).start()
-                return self._json({"ok": True})
+                started = False
+                try:
+                    if self.path == "/api/verify":
+                        resp = self._start_verify(data)
+                    else:
+                        resp = self._start_play(data)
+                    started = resp is None
+                    return self._json(*(resp or ({"ok": True},)))
+                finally:
+                    if not started:
+                        release_queue(token)
             if self.path == "/api/smallwindow":
                 sw = small_window_setting()
                 if "enabled" in data:
                     sw["enabled"] = bool(data["enabled"])
                 if data.get("size") in WINDOW_SIZES:
                     sw["size"] = data["size"]
-                save_settings({**load_settings(), "smallWindow": sw})
+                set_setting("smallWindow", sw)
                 log(f"จอเล็กตอนเปิด: {'เปิด ' + sw['size'] if sw['enabled'] else 'ปิด (ใช้ขนาดของ Roblox)'}")
                 return self._json({"ok": True})
             if self.path == "/api/minimize":
-                save_settings({**load_settings(), "minimizeOnLaunch": bool(data.get("enabled"))})
+                set_setting("minimizeOnLaunch", bool(data.get("enabled")))
                 log("พับจอหลังเปิดเกม: " + ("เปิด" if data.get("enabled") else "ปิด"))
                 return self._json({"ok": True})
             if self.path == "/api/afk":
                 anti_afk.configure(data.get("enabled"), data.get("interval"), data.get("key"))
                 s = anti_afk.state
-                save_settings({**load_settings(), "antiAfk": {"enabled": s["enabled"], "interval": s["interval"], "key": s["key"]}})
+                set_setting("antiAfk", {"enabled": s["enabled"], "interval": s["interval"], "key": s["key"]})
                 return self._json({"ok": True})
             if self.path == "/api/afk/run":
                 anti_afk.run_now()

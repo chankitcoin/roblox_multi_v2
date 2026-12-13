@@ -10,3 +10,4 @@ pids.json
 ProcessExplorer/
 
 __pycache__/
+*.bad

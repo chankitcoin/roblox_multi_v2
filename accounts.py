@@ -209,10 +209,18 @@ def resolve_share(share_code, cookie=None, proxy=None):
     cookies = [(cookie, proxy)] if cookie else []
     with _lock:
         accs = [a for a in _load() if a.get("valid", True)]
-    cookies += [(_dec(a["cookie"]), proxy_for(a["userId"])) for a in accs[:3]]
-    if not cookies:
-        raise ValueError("ลิงก์ share ต้องมีบัญชีที่บันทึกไว้อย่างน้อย 1 บัญชีเพื่ออ่านลิงก์")
     last = None
+    for a in accs:
+        if len(cookies) >= 3:
+            break
+        try:  # บัญชีที่ถอดคุกกี้/Proxy ไม่ได้ ข้ามไปใช้บัญชีอื่น
+            cookies.append((_dec(a["cookie"]), proxy_for(a["userId"])))
+        except Exception as ex:
+            last = str(ex)
+    if not cookies:
+        if last:
+            raise ValueError(f"อ่านลิงก์เซิร์ฟ VIP ไม่สำเร็จ ({last})")
+        raise ValueError("ลิงก์ share ต้องมีบัญชีที่บันทึกไว้อย่างน้อย 1 บัญชีเพื่ออ่านลิงก์")
     for ck, px in cookies[:3]:
         try:
             code, data = _post_csrf("https://apis.roblox.com/sharelinks/v1/resolve-link", ck,
