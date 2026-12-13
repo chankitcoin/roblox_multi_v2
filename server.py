@@ -18,7 +18,6 @@ import anti_afk
 import handle_closer as hc
 import mutex_guard
 import proxy_util
-import roblox_shm
 import window_util
 
 HOST, PORT = "127.0.0.1", 8787
@@ -597,7 +596,12 @@ def _log_says_stuck(path):
             text = f.read(20000)  # ข้อความแครชอยู่ต้นไฟล์
     except (OSError, TypeError):
         return False
-    return "NoReload with Tray only" in text and "SingleInstanceGuard" in text
+    if "NoReload with Tray only" in text and "SingleInstanceGuard" in text:
+        return True
+    # แครชตอนเริ่มโดยไม่บอกตำแหน่ง ก่อนถึง NoReload Detector — เกิดหลังแก้หน่วยความจำร่วม (.shm) ของ Roblox เอง
+    # (ทดสอบ 13/12 17:10: ลบ HWND ค้างใน shm เป็น 0 แล้วจอใหม่ทุกจอแครชแบบนี้ใน ~1.8 วินาที รวมโปรเซส tray)
+    # ข้อความแครชอยู่ใน 20000 ตัวอักษรแรก = แครชตอนเริ่ม ไม่ใช่ตอนเล่น
+    return "RBXCRASH: UnhandledException (class wil::ResultException )" in text and "NoReload Detector" not in text
 
 
 def _new_logs_stuck(job):
@@ -611,37 +615,14 @@ def _mark_stuck(name):
         return
     stuck.update(since=time.strftime("%H:%M:%S"), name=name)
     log(f"{name}: เปิดไม่ขึ้นเพราะ Roblox ค้าง (จำหน้าต่างของโปรเซสที่ปิดไปแล้วไว้) — "
-        f"เปิดจอใหม่จะแครชทุกจอ กด ล้างแคชจอค้าง ก่อน")
+        f"เปิดจอใหม่จะแครชทุกจอ ต้องกด ปิดทุกจอ ก่อน")
 
 
 def stuck_blocker():
     if not stuck["since"]:
         return None
     return (f"Roblox ค้างตั้งแต่ {stuck['since']} (จอ {stuck['name']} แครชตอนเปิด) — เปิดจอใหม่จะแครชทุกจอ "
-            f"กด ล้างแคชจอค้าง ก่อน (ถ้ายังแครชอีก ต้องกด ปิดทุกจอ)")
-
-
-def heal_shm():
-    """ลบหน้าต่างของโปรเซสที่ปิดไปแล้วออกจากหน่วยความจำร่วมของ Roblox (สาเหตุที่จอใหม่แครช ดู roblox_shm.py)
-    เรียกก่อนเปิดจอทุกครั้ง และตอนกดปุ่ม ล้างแคชจอค้าง คืนจำนวนที่ล้าง"""
-    try:
-        fixed = roblox_shm.heal(hc.get_exe_path(p["pid"]) for p in hc.list_roblox())
-    except Exception as ex:
-        log(f"ล้างแคชจอค้างไม่ได้ ({ex})")
-        return 0
-    for _exe, hwnd, pid in fixed:
-        log(f"ล้างแคชจอค้าง: Roblox ยังจำหน้าต่าง {hwnd:#x} ของโปรเซส PID {pid} ที่ปิดไปแล้ว — ลบออกแล้ว")
-    return len(fixed)
-
-
-def unstick():
-    """ปุ่ม ล้างแคชจอค้าง: ล้างหน้าต่างที่ค้างใน shm แล้วปลดสถานะ Roblox ค้าง ให้เปิดจอใหม่ได้โดยไม่ต้องปิดทุกจอ"""
-    n = heal_shm()
-    was = stuck["since"]
-    stuck.update(since=None, name=None)
-    if was or not n:
-        log("ล้างแคชจอค้างแล้ว" + ("" if n else " (ไม่พบหน้าต่างค้างใน Roblox)") + " — ลองเปิดจอใหม่ได้ ถ้ายังแครชอีกให้กด ปิดทุกจอ")
-    return n
+            f"ต้องกด ปิดทุกจอ ก่อน (ปิดแล้วเปิดใหม่ได้ทันที)")
 
 
 def _wait_prev_joined():
@@ -730,8 +711,6 @@ def _kill_tray(pid, wait=5):
         if pid in {p["pid"] for p in hc.list_roblox()}:
             subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
             log(f"PID {pid}: โปรเซสเบื้องหลังไม่ออกเองภายใน {wait} วินาที บังคับปิด")
-            time.sleep(0.5)
-        heal_shm()  # โปรเซสที่ปิดไปอาจทิ้งหน้าต่างของมันไว้ใน shm
 
 
 def _kill(pids, wait=CLOSE_WAIT):
@@ -986,7 +965,6 @@ def launch_one(user_id, target, force=False, verify=False, gen=None, qid=None):
     # จากไฟล์นี้มาทับไอดีตัวเอง แล้วโดน 403 / ขอยืนยันตัวตน และกลายเป็นไอดีเดียวกับจออื่น
     # (log 12/12 14:24: จอ dkajop324 เปลี่ยนเป็น rbxuid ของ oppeoo782, จอ fcjdaihuhu เปลี่ยนเป็นของ dkajop324)
     _clear_cookie_file()
-    heal_shm()  # ถ้า Roblox ยังจำหน้าต่างของโปรเซสที่ปิดไปแล้ว จอนี้จะแครชทันที
     logs_before = _player_logs()
     if gen is not None and gen != queue_gen[0]:  # กด ปิดทุกจอ ระหว่างรอ
         raise QueueCancelled()
@@ -1098,7 +1076,7 @@ def run_queue(user_ids, target, force=False, verify=False):
                 time.sleep(0.3)
                 continue
             if stale[0] or stuck["since"]:
-                log("หยุดเปิดต่อ: Roblox ค้าง — กด ล้างแคชจอค้าง แล้วเปิดใหม่")
+                log("หยุดเปิดต่อ: Roblox ค้าง — กด ปิดทุกจอ แล้วเปิดใหม่")
                 break
             uid, tries = pending.pop(0)
             slots.acquire()  # รอให้มีช่องว่าง (จอที่กำลังโหลดไม่เกิน PARALLEL)
@@ -1589,8 +1567,6 @@ class Handler(BaseHTTPRequestHandler):
                     _kill_tray(pid)
                 log(f"PID {pid}: ปิดโปรแกรมแล้ว")
                 return self._json({"ok": True})
-            if self.path == "/api/unstick":
-                return self._json({"ok": True, "fixed": unstick()})
             if self.path == "/api/queue/stop":
                 # หยุดฉุกเฉิน: เลิกเปิดบัญชีที่เหลือในคิว (รวมที่หยุดรอยืนยันตัวตน) แต่ไม่ปิดจอที่เปิดอยู่
                 had = bool(state["queue"])

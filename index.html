@@ -234,13 +234,8 @@ function killOwner(pid, name) {
   if (confirm(`ปิดจอ Roblox ของ ${name} (PID ${pid}) จอเดียว เพื่อให้เปิดจอใหม่ได้?`)) api('/api/kill', { pid });
 }
 function killTray(pid, nWin) {
-  const warn = nWin ? `\n\n⚠ ตอนนี้ยังมี Roblox เปิดอยู่ ${nWin} จอ — ถ้าปิดแล้วจอใหม่แครช ให้กด ล้างแคชจอค้าง` : '';
+  const warn = nWin ? `\n\n⚠ ตอนนี้ยังมี Roblox เปิดอยู่ ${nWin} จอ — ปิดตอนนี้ Roblox อาจค้าง จอใหม่ที่เปิดหลังจากนี้อาจแครช จนกว่าจะกด ปิดทุกจอ` : '';
   if (confirm(`ปิดโปรเซสเบื้องหลังของ Roblox (PID ${pid})?${warn}`)) api('/api/kill', { pid, force: true });
-}
-async function unstick() {
-  const j = await api('/api/unstick', {}, true);
-  if (j.error === 'not found') toast('เซิร์ฟเวอร์ยังเป็นเวอร์ชันเก่า — ปิด start.bat แล้วเปิดใหม่ก่อน');
-  else if (!j.error) toast(j.fixed ? `ล้างแคชจอค้างแล้ว (${j.fixed}) เปิดจอใหม่ได้` : 'ไม่พบหน้าต่างค้าง ปลดสถานะค้างแล้ว ลองเปิดใหม่ได้');
 }
 async function stopQueue() {
   const j = await api('/api/queue/stop', {}, true);
@@ -612,7 +607,7 @@ async function doRefresh() {
   else { me.className = 'pill warn'; me.textContent = '🛡 กันจอปิดต่อกัน: รอ'; me.title = 'มีจอ Roblox เป็นจอหลักอยู่ จะเริ่มทำงานเมื่อจอนั้นปิด (ปิดจอ Roblox ทั้งหมดแล้วเปิดใหม่จะเริ่มทันที)'; }
   const sw = $('stuckWarn');
   sw.style.display = s.stuck ? '' : 'none';
-  if (s.stuck) sw.innerHTML = `⚠ <b>เปิดจอใหม่ไม่ได้:</b> ${esc(s.stuck)} <button onclick="unstick()">🧹 ล้างแคชจอค้าง</button>`;
+  if (s.stuck) sw.innerHTML = `⚠ <b>เปิดจอใหม่ไม่ได้:</b> ${esc(s.stuck)}`;
   const o = !m.held && m.owner, mw = $('mutexWarn');
   mw.style.display = o ? '' : 'none';
   if (o) {
