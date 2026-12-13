@@ -230,17 +230,41 @@ def list_proxies():
             for p in load_settings().get("proxies", [])]
 
 
+def own_proxies():
+    """Proxy ที่ตั้งให้บัญชีเอง (ทับ Proxy ของกลุ่ม): {userId: proxyId หรือ 0 = ไม่ใช้ Proxy}"""
+    s = load_settings()
+    ids = {p["id"] for p in s.get("proxies", [])}
+    return {int(u): pid for u, pid in s.get("accountProxy", {}).items() if pid == 0 or pid in ids}
+
+
+def set_own_proxy(user_id, pid):
+    """pid None = กลับไปใช้ตามกลุ่ม, 0 = ไม่ใช้ Proxy, อื่นๆ = proxyId"""
+    s = load_settings()
+    if pid not in (None, 0) and pid not in {p["id"] for p in s.get("proxies", [])}:
+        raise ValueError("ไม่พบ Proxy นี้")
+    own = s.get("accountProxy", {})
+    if pid is None:
+        own.pop(str(user_id), None)
+    else:
+        own[str(user_id)] = pid
+    save_settings({**s, "accountProxy": own})
+
+
 def account_proxies():
-    """{userId: {"id", "name", "conflict": [ชื่อ Proxy อื่นที่ถูกข้าม]}} ของบัญชีที่อยู่ในกลุ่มที่มี Proxy"""
+    """{userId: {"id", "name", "conflict": [ชื่อ Proxy อื่นที่ถูกข้าม], "own"}} ของบัญชีที่ใช้ Proxy
+    Proxy ที่ตั้งให้บัญชีเองมาก่อน ไม่งั้นใช้ของกลุ่มแรกที่ตั้ง Proxy ไว้"""
     names = {p["id"]: p["name"] for p in load_settings().get("proxies", [])}
-    out = {}
+    own = own_proxies()
+    out = {u: {"id": pid, "name": names[pid], "conflict": [], "own": True} for u, pid in own.items() if pid}
     for g in list_groups():
         pid = g.get("proxyId")
         if pid not in names:
             continue
         for uid in g["userIds"]:
+            if uid in own:
+                continue
             if uid not in out:
-                out[uid] = {"id": pid, "name": names[pid], "conflict": []}
+                out[uid] = {"id": pid, "name": names[pid], "conflict": [], "own": False}
             elif out[uid]["id"] != pid and names[pid] not in out[uid]["conflict"]:
                 out[uid]["conflict"].append(names[pid])
     return out
@@ -1031,7 +1055,7 @@ def status():
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": mutex_status(procs),
                 "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
-                "groups": list_groups(), "proxies": list_proxies(), "accountProxies": account_proxies(),
+                "groups": list_groups(), "proxies": list_proxies(), "accountProxies": account_proxies(), "ownProxies": own_proxies(),
                 "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES,
                 "challenged": sorted(challenged), "verifying": verifying["uid"], "waitVerify": state.get("waitVerify"),
                 "stuck": stuck_blocker()}
@@ -1116,19 +1140,32 @@ class Handler(BaseHTTPRequestHandler):
                 log("เปิด Roblox ใหม่")
                 return self._json({"ok": True})
             if self.path == "/api/account/add":
-                # เพิ่มบัญชีตอนดูกลุ่มอยู่: ล็อกอินผ่าน Proxy ของกลุ่มนั้น แล้วใส่บัญชีเข้ากลุ่มให้เลย
+                # เพิ่มบัญชีตอนดูกลุ่มอยู่: ใส่บัญชีเข้ากลุ่มให้เลย
+                # proxyId: ไม่ส่ง = ใช้ Proxy ของกลุ่มนั้น (ถ้ามี), 0 = ไม่ใช้ Proxy, อื่นๆ = Proxy ที่เลือก (ตั้งเป็นของบัญชี)
                 gid = data.get("groupId")
                 g = find_group(list_groups(), int(gid)) if gid is not None else None
-                proxy = _proxy_urls().get(g["proxyId"]) if g else None
+                group_pid = (g or {}).get("proxyId") or 0
+                pid = data.get("proxyId")
+                pid = group_pid if pid in (None, "") else int(pid)
+                urls = _proxy_urls()
+                if pid and pid not in urls:
+                    return self._json({"error": "ไม่พบ Proxy นี้"}, 400)
+                proxy = urls.get(pid) if pid else None
 
-                def joined(uid):
-                    def member(groups):
-                        grp = find_group(groups, g["id"])
-                        if uid not in grp.get("userIds", []):
-                            grp["userIds"] = grp.get("userIds", []) + [uid]
-                    edit_groups(member)
-                    log(f"ใส่บัญชีใหม่เข้ากลุ่ม {g['name']}")
-                accounts.start_login(log, on_done=joined if g else None, proxy=proxy)
+                def done(uid):
+                    if g:
+                        def member(groups):
+                            grp = find_group(groups, g["id"])
+                            if uid not in grp.get("userIds", []):
+                                grp["userIds"] = grp.get("userIds", []) + [uid]
+                        edit_groups(member)
+                        log(f"ใส่บัญชีใหม่เข้ากลุ่ม {g['name']}")
+                    if pid != group_pid or uid in own_proxies():
+                        # เลือก Proxy ต่างจากกลุ่ม (หรือบัญชีนี้เคยตั้ง Proxy ของตัวเองไว้): จำไว้กับบัญชี
+                        set_own_proxy(uid, pid if pid != group_pid else None)
+                    if pid:
+                        log(f"บัญชีใหม่ใช้ Proxy {proxy_util.label(proxy)}")
+                accounts.start_login(log, on_done=done, proxy=proxy)
                 return self._json({"ok": True})
             if self.path == "/api/account/relogin":
                 # บัญชีที่ต้องล็อกอินใหม่: เปิดหน้าล็อกอิน พอสำเร็จแล้วเปิดเกมให้เลย (ถ้าส่งลิงก์เกมมา)
@@ -1141,11 +1178,17 @@ class Handler(BaseHTTPRequestHandler):
                         run_queue([uid], target)
                 accounts.start_login(log, uid, after)
                 return self._json({"ok": True})
+            if self.path == "/api/account/proxy":
+                # Proxy ของบัญชี: null = ตามกลุ่ม, 0 = ไม่ใช้ Proxy, อื่นๆ = proxyId
+                pid = data.get("proxyId")
+                set_own_proxy(int(data["userId"]), None if pid in (None, "") else int(pid))
+                return self._json({"ok": True})
             if self.path == "/api/account/cancel":
                 accounts.cancel_login()
                 return self._json({"ok": True})
             if self.path == "/api/account/remove":
                 accounts.remove_account(int(data["userId"]))
+                set_own_proxy(int(data["userId"]), None)
                 log(f"ลบบัญชี {data['userId']}")
                 return self._json({"ok": True})
             if self.path == "/api/account/reorder":
@@ -1240,6 +1283,7 @@ class Handler(BaseHTTPRequestHandler):
                 for g in s.get("groups", []):
                     if g.get("proxyId") == pid:
                         g["proxyId"] = None
+                s["accountProxy"] = {u: p for u, p in s.get("accountProxy", {}).items() if p != pid}
                 save_settings(s)
                 proxy_checks.pop(pid, None)
                 log(f"ลบ Proxy {pid}")

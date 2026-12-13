@@ -90,6 +90,8 @@
   .gtab .px { color:#7fd6b0; font-size:12px; }
   .pxchip { color:#7fd6b0; font-size:11.5px; display:block; }
   .pxchip.warn { color:var(--warn); }
+  .pxsel { display:block; margin-top:3px; max-width:150px; color:#7fd6b0; border-color:transparent; padding:0 2px; }
+  .pxsel.none { color:var(--dim); } .pxsel.warn { color:var(--warn); }
   #proxyPanel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin:0 0 10px; }
   #proxyPanel .pxadd { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   #proxyPanel .pxadd input { padding:6px 10px; font-size:13px; }
@@ -114,6 +116,7 @@
     <button id="stopQueue" class="danger" style="display:none" onclick="stopQueue()" title="หยุดเปิดบัญชีที่เหลือในคิวทันที (รวมที่หยุดรอยืนยันตัวตน) จอที่เปิดอยู่ไม่ถูกปิด">⏹ หยุดคิว</button>
     <button class="danger" onclick="killAll()" title="ปิดจอ Roblox ทั้งหมด (ถามยืนยันก่อน)">ปิดทุกจอ</button>
     <button id="addBtn" onclick="addAccount()">+ เพิ่มบัญชี</button>
+    <select id="addProxy" class="sizesel" style="display:none" title="บัญชีที่เพิ่มใหม่ใช้ Proxy ไหน (ทั้งหน้าต่างล็อกอินและคำขอหลังจากนั้น)"></select>
     <button id="cancelBtn" class="danger" style="display:none" onclick="api('/api/account/cancel', {}, true)">ยกเลิกล็อกอิน</button>
     <div id="small" class="toggle" onclick="toggleSmall()" title="ย่อจอที่เปิดใหม่เป็นหน้าต่างเล็ก เรียงตามลำดับจอ (ไม่เปิดเต็มจอ)"><div class="sw"></div><span>จอเล็ก</span></div>
     <select id="smallSize" class="sizesel" onchange="api('/api/smallwindow', { size: this.value }, true)" title="ขนาดจอเล็ก"></select>
@@ -131,7 +134,7 @@
       <button class="primary" onclick="addProxy()">+ เพิ่ม Proxy</button>
     </div>
     <p class="pxhint">ใช้ได้เฉพาะ HTTP Proxy · Proxy ตัวเดียวตั้งให้หลายกลุ่มได้ · บัญชีที่อยู่หลายกลุ่มใช้ Proxy ของกลุ่มแรกที่ตั้งไว้<br>
-      ที่ผ่าน Proxy: ขอตั๋วเข้าเกม, ตรวจบัญชี, อ่านลิงก์เซิร์ฟ VIP และหน้าต่างล็อกอิน (กด + เพิ่มบัญชี ตอนดูกลุ่มไหน จะล็อกอินผ่าน Proxy ของกลุ่มนั้นและใส่เข้ากลุ่มให้)
+      ที่ผ่าน Proxy: ขอตั๋วเข้าเกม, ตรวจบัญชี, อ่านลิงก์เซิร์ฟ VIP และหน้าต่างล็อกอิน (กด + เพิ่มบัญชี ตอนดูกลุ่มไหน จะใส่เข้ากลุ่มนั้นให้ · เลือก Proxy ของบัญชีใหม่ได้ที่ช่องข้างปุ่ม + เพิ่มบัญชี หรือเปลี่ยนทีหลังที่ใต้ชื่อบัญชี — Proxy ที่ตั้งให้บัญชีเองใช้ก่อน Proxy ของกลุ่ม)
       — <b>ตัวเกม Roblox ไม่ผ่าน Proxy</b> เซิร์ฟเกมยังเห็น IP เครื่องนี้</p>
   </div>
   <p class="status" id="accStatus"></p>
@@ -391,14 +394,29 @@ function renderGroups(total) {
 }
 
 // ---- Proxy ----
-let proxies = [], acctProxy = {}, proxyJson = '', proxyOpen = false;
+let proxies = [], acctProxy = {}, ownProxy = {}, proxyJson = '', proxyOpen = false, addPxJson = '';
 const pxName = id => proxies.find(p => p.id === id)?.name;
 function toggleProxyPanel() { proxyOpen = !proxyOpen; $('proxyPanel').style.display = proxyOpen ? '' : 'none'; if (proxyOpen) $('pxText').focus(); }
 function addAccount() {
-  const g = groups.find(g => g.id === groupFilter);
-  if (g) toast(`ล็อกอินแล้วบัญชีจะเข้ากลุ่ม ${g.name}${pxName(g.proxyId) ? ` (ผ่าน Proxy ${pxName(g.proxyId)})` : ''}`);
-  api('/api/account/add', g ? { groupId: g.id } : {}, !!g);
+  const g = groups.find(g => g.id === groupFilter), v = $('addProxy').value;
+  const px = v === '' ? pxName(g?.proxyId) : v === '0' ? null : pxName(+v);
+  toast(`ล็อกอินในหน้าต่างที่เปิดขึ้น${g ? ` · บัญชีจะเข้ากลุ่ม ${g.name}` : ''} · ${px ? `ผ่าน Proxy ${px}` : 'ไม่ใช้ Proxy'}`);
+  api('/api/account/add', { ...(g ? { groupId: g.id } : {}), ...(v !== '' ? { proxyId: +v } : {}) }, true);
 }
+// ช่องเลือก Proxy ของบัญชีที่จะเพิ่ม: ค่าว่าง = ตามกลุ่มที่ดูอยู่ (ไม่ได้ดูกลุ่ม = ไม่ใช้ Proxy)
+function renderAddProxy() {
+  const sel = $('addProxy'), g = groups.find(g => g.id === groupFilter), gpx = pxName(g?.proxyId);
+  sel.style.display = proxies.length ? '' : 'none';
+  const j = JSON.stringify([proxies.map(p => [p.id, p.name]), gpx]);
+  if (j === addPxJson || document.activeElement === sel) return;
+  addPxJson = j;
+  const keep = sel.value;
+  sel.innerHTML = `<option value="">${gpx ? `🌐 ${esc(gpx)} (ของกลุ่ม)` : 'ไม่ใช้ Proxy'}</option>`
+    + (gpx ? '<option value="0">ไม่ใช้ Proxy</option>' : '')
+    + proxies.filter(p => p.id !== g?.proxyId).map(p => `<option value="${p.id}">🌐 ${esc(p.name)}</option>`).join('');
+  sel.value = [...sel.options].some(o => o.value === keep) ? keep : '';
+}
+function setAccProxy(el) { api('/api/account/proxy', { userId: +el.dataset.id, proxyId: el.value === '' ? null : +el.value }, true); }
 async function addProxy() {
   const proxy = $('pxText').value.trim();
   if (!proxy) { toast('ใส่ Proxy ก่อน'); $('pxText').focus(); return; }
@@ -452,7 +470,16 @@ function renderProxies() {
   }).join('') : '<div style="color:var(--dim);font-size:13px">ยังไม่มี Proxy</div>';
 }
 function pxLine(uid) {
-  const a = acctProxy[uid];
+  const a = acctProxy[uid], own = ownProxy[uid];
+  if (proxies.length) {
+    // ค่าว่าง = ตามกลุ่ม: แสดง Proxy ที่ได้จากกลุ่ม (ถ้ามี)
+    const fromGroup = own === undefined && a ? `🌐 ${esc(a.name)}${a.conflict.length ? ' ⚠' : ''} (กลุ่ม)` : own === undefined ? 'ไม่ใช้ Proxy' : 'ตามกลุ่ม';
+    const tip = a?.conflict.length && !a.own ? `บัญชีนี้อยู่หลายกลุ่มที่ใช้ Proxy ต่างกัน ใช้ ${a.name} (ของกลุ่มแรก) ไม่ใช้ ${a.conflict.join(', ')}` : 'Proxy ของบัญชีนี้ (ตั้งให้บัญชีเองจะใช้ก่อน Proxy ของกลุ่ม)';
+    return `<select class="grp-add pxsel ${a ? (a.conflict.length && !a.own ? 'warn' : '') : 'none'}" data-id="${uid}" onchange="setAccProxy(this)" title="${esc(tip)}">
+      <option value="" ${own === undefined ? 'selected' : ''}>${fromGroup}</option>
+      <option value="0" ${own === 0 ? 'selected' : ''}>ไม่ใช้ Proxy</option>
+      ${proxies.map(p => `<option value="${p.id}" ${own === p.id ? 'selected' : ''}>🌐 ${esc(p.name)}</option>`).join('')}</select>`;
+  }
   if (!a) return '';
   return a.conflict.length
     ? `<span class="pxchip warn" title="บัญชีนี้อยู่หลายกลุ่มที่ใช้ Proxy ต่างกัน ใช้ ${esc(a.name)} (ของกลุ่มแรก) ไม่ใช้ ${esc(a.conflict.join(', '))}">🌐 ${esc(a.name)} ⚠</span>`
@@ -505,8 +532,9 @@ async function doRefresh() {
   if (!targetLoaded) { $('target').value = s.target || ''; targetLoaded = true; }
   renderGames(s.games || []);
   groups = s.groups || [];
-  proxies = s.proxies || []; acctProxy = s.accountProxies || {};
+  proxies = s.proxies || []; acctProxy = s.accountProxies || {}; ownProxy = s.ownProxies || {};
   renderGroups(s.accounts.length);
+  renderAddProxy();
   renderProxies();
   const pickingGroup = document.activeElement?.classList.contains('grp-add');
 
