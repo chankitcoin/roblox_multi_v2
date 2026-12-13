@@ -87,6 +87,17 @@
   .grp-add { background:transparent; color:var(--dim); border:1px dashed var(--line); border-radius:12px; padding:1px 4px; font:inherit; font-size:12px; cursor:pointer; max-width:90px; }
   .grp-add:hover, .grp-add:focus { border-color:var(--acc); color:var(--text); outline:none; }
   .grp-add option { background:var(--card); color:var(--text); }
+  .gtab .px { color:#7fd6b0; font-size:12px; }
+  .pxchip { color:#7fd6b0; font-size:11.5px; display:block; }
+  .pxchip.warn { color:var(--warn); }
+  #proxyPanel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin:0 0 10px; }
+  #proxyPanel .pxadd { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  #proxyPanel .pxadd input { padding:6px 10px; font-size:13px; }
+  #proxyPanel .pxadd button { padding:6px 12px; font-size:13px; }
+  .pxrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid var(--line); font-size:13.5px; }
+  .pxrow .pn { font-weight:600; cursor:pointer; } .pxrow .pl { color:var(--dim); font-size:12.5px; font-family:Consolas, monospace; }
+  .pxrow .pr { margin-left:auto; display:flex; gap:6px; } .pxrow .pr button { padding:3px 10px; font-size:12.5px; }
+  .pxhint { color:var(--dim); font-size:12px; margin:8px 0 0; line-height:1.6; }
 </style>
 </head>
 <body>
@@ -102,7 +113,7 @@
     <button id="playAll" onclick="play(false)">เปิดทุกบัญชี</button>
     <button id="stopQueue" class="danger" style="display:none" onclick="stopQueue()" title="หยุดเปิดบัญชีที่เหลือในคิวทันที (รวมที่หยุดรอยืนยันตัวตน) จอที่เปิดอยู่ไม่ถูกปิด">⏹ หยุดคิว</button>
     <button class="danger" onclick="killAll()" title="ปิดจอ Roblox ทั้งหมด (ถามยืนยันก่อน)">ปิดทุกจอ</button>
-    <button id="addBtn" onclick="api('/api/account/add')">+ เพิ่มบัญชี</button>
+    <button id="addBtn" onclick="addAccount()">+ เพิ่มบัญชี</button>
     <button id="cancelBtn" class="danger" style="display:none" onclick="api('/api/account/cancel', {}, true)">ยกเลิกล็อกอิน</button>
     <div id="small" class="toggle" onclick="toggleSmall()" title="ย่อจอที่เปิดใหม่เป็นหน้าต่างเล็ก เรียงตามลำดับจอ (ไม่เปิดเต็มจอ)"><div class="sw"></div><span>จอเล็ก</span></div>
     <select id="smallSize" class="sizesel" onchange="api('/api/smallwindow', { size: this.value }, true)" title="ขนาดจอเล็ก"></select>
@@ -112,6 +123,17 @@
   <div id="mutexWarn" class="mutexwarn" style="display:none"></div>
   <div class="games" id="games"></div>
   <div class="groups" id="groups"></div>
+  <div id="proxyPanel" style="display:none">
+    <div id="proxyList"></div>
+    <div class="pxadd" style="margin-top:8px">
+      <input type="text" id="pxName" placeholder="ชื่อ (ไม่ใส่ก็ได้)" style="width:150px">
+      <input type="text" id="pxText" placeholder="host:port  หรือ  host:port:user:pass  หรือ  http://user:pass@host:port" style="flex:1;min-width:260px" onkeydown="if(event.key==='Enter')addProxy()">
+      <button class="primary" onclick="addProxy()">+ เพิ่ม Proxy</button>
+    </div>
+    <p class="pxhint">ใช้ได้เฉพาะ HTTP Proxy · Proxy ตัวเดียวตั้งให้หลายกลุ่มได้ · บัญชีที่อยู่หลายกลุ่มใช้ Proxy ของกลุ่มแรกที่ตั้งไว้<br>
+      ที่ผ่าน Proxy: ขอตั๋วเข้าเกม, ตรวจบัญชี, อ่านลิงก์เซิร์ฟ VIP และหน้าต่างล็อกอิน (กด + เพิ่มบัญชี ตอนดูกลุ่มไหน จะล็อกอินผ่าน Proxy ของกลุ่มนั้นและใส่เข้ากลุ่มให้)
+      — <b>ตัวเกม Roblox ไม่ผ่าน Proxy</b> เซิร์ฟเกมยังเห็น IP เครื่องนี้</p>
+  </div>
   <p class="status" id="accStatus"></p>
   <table>
     <thead><tr><th style="width:28px;padding-right:0"></th><th style="width:36px"><input type="checkbox" class="chk" id="chkAll" onclick="checkAll(this.checked)"></th><th style="width:44px;padding-right:0">จอ</th><th>บัญชี</th><th>โน้ต</th><th>กลุ่ม</th><th>สถานะ</th><th>เปิดล่าสุด</th><th></th></tr></thead>
@@ -352,19 +374,89 @@ function groupCell(uid) {
 }
 function renderGroups(total) {
   if (groupFilter !== null && !groups.some(g => g.id === groupFilter)) groupFilter = null;
-  const j = JSON.stringify([groups, groupFilter, total]);
+  const j = JSON.stringify([groups, groupFilter, total, proxies.map(p => [p.id, p.name])]);
   if (j === groupsJson) return;
   groupsJson = j;
   $('groups').innerHTML = `<span class="gtab all ${groupFilter === null ? 'active' : ''}" onclick="setGroupFilter(null)">ทั้งหมด <span class="n">${total}</span></span>`
     + groups.map(g => `<span class="gtab ${groupFilter === g.id ? 'active' : ''}" onclick="setGroupFilter(${g.id})" ondblclick="renameGroup(event, ${g.id})" title="คลิกเพื่อดูเฉพาะกลุ่มนี้ · ดับเบิลคลิกเพื่อเปลี่ยนชื่อ">
-        ${esc(g.name)} <span class="n">${g.userIds.length}</span>
+        ${esc(g.name)} <span class="n">${g.userIds.length}</span>${pxName(g.proxyId) ? `<span class="px" title="ใช้ Proxy ${esc(pxName(g.proxyId))}">🌐</span>` : ''}
         <button onclick="playGroup(event, ${g.id})" title="เปิดเกมทุกบัญชีในกลุ่มนี้">▶</button>
         <button onclick="groupWindows(event, ${g.id}, true)" title="แสดงจอทั้งกลุ่ม เรียงเป็นตาราง 2×2 ที่มุมซ้ายบน">🗖</button>
         <button onclick="groupWindows(event, ${g.id}, false)" title="พับจอทั้งกลุ่ม">🗕</button>
         <button class="x" onclick="killGroup(event, ${g.id})" title="ปิดจอทั้งหมดในกลุ่มนี้">⏹</button>
         <button onclick="renameGroup(event, ${g.id})" title="เปลี่ยนชื่อ">✎</button>
         <button class="x" onclick="removeGroup(event, ${g.id})" title="ลบกลุ่ม">×</button></span>`).join('')
-    + `<button onclick="createGroup()" title="สร้างกลุ่มใหม่ (ถ้าเลือกบัญชีไว้ จะใส่เข้ากลุ่มด้วย)">+ สร้างกลุ่ม</button>`;
+    + `<button onclick="createGroup()" title="สร้างกลุ่มใหม่ (ถ้าเลือกบัญชีไว้ จะใส่เข้ากลุ่มด้วย)">+ สร้างกลุ่ม</button>`
+    + `<button onclick="toggleProxyPanel()" title="ตั้ง Proxy ให้แต่ละกลุ่ม">🌐 Proxy${proxies.length ? ` <span style="color:var(--dim)">${proxies.length}</span>` : ''}</button>`;
+}
+
+// ---- Proxy ----
+let proxies = [], acctProxy = {}, proxyJson = '', proxyOpen = false;
+const pxName = id => proxies.find(p => p.id === id)?.name;
+function toggleProxyPanel() { proxyOpen = !proxyOpen; $('proxyPanel').style.display = proxyOpen ? '' : 'none'; if (proxyOpen) $('pxText').focus(); }
+function addAccount() {
+  const g = groups.find(g => g.id === groupFilter);
+  if (g) toast(`ล็อกอินแล้วบัญชีจะเข้ากลุ่ม ${g.name}${pxName(g.proxyId) ? ` (ผ่าน Proxy ${pxName(g.proxyId)})` : ''}`);
+  api('/api/account/add', g ? { groupId: g.id } : {}, !!g);
+}
+async function addProxy() {
+  const proxy = $('pxText').value.trim();
+  if (!proxy) { toast('ใส่ Proxy ก่อน'); $('pxText').focus(); return; }
+  const j = await api('/api/proxy/add', { name: $('pxName').value.trim(), proxy }, true);
+  if (j.ok) { $('pxText').value = $('pxName').value = ''; toast('เพิ่มแล้ว กำลังทดสอบ…'); }
+}
+async function testProxy(id) {
+  proxies.find(p => p.id === id).check = { testing: true }; proxyJson = ''; renderProxies();
+  const j = await api('/api/proxy/test', { id }, true);
+  if (j.ip) toast(`ใช้ได้ · IP ${j.ip} · ${j.ms} ms`);
+}
+function renameProxy(id) {
+  const n = prompt('ตั้งชื่อ Proxy', pxName(id));
+  if (n && n.trim()) api('/api/proxy/rename', { id, name: n.trim() }, true);
+}
+function removeProxy(id) {
+  const p = proxies.find(p => p.id === id);
+  if (p && confirm(`ลบ Proxy ${p.name}?${p.groupIds.length ? `\n\n${p.groupIds.length} กลุ่มที่ใช้อยู่จะกลับไปต่อตรง` : ''}`)) api('/api/proxy/remove', { id }, true);
+}
+function setGroupProxy(gid, proxyId) { api('/api/group/proxy', { id: gid, proxyId }, true); }
+function pickGroupForProxy(el) {
+  const gid = +el.value; el.value = ''; el.blur();
+  if (!gid) return;
+  const g = groups.find(g => g.id === gid), cur = pxName(g?.proxyId);
+  if (cur && !confirm(`กลุ่ม ${g.name} ใช้ Proxy ${cur} อยู่ เปลี่ยนเป็น ${pxName(+el.dataset.id)}?`)) return;
+  setGroupProxy(gid, +el.dataset.id);
+}
+function pxCheck(c) {
+  if (!c) return '<span class="pill">ยังไม่ทดสอบ</span>';
+  if (c.testing) return '<span class="pill run">กำลังทดสอบ…</span>';
+  return c.ok ? `<span class="pill ok" title="ทดสอบเมื่อ ${esc(c.at)}">IP ${esc(c.ip)} · ${c.ms} ms</span>`
+              : `<span class="pill bad" title="ทดสอบเมื่อ ${esc(c.at)}">${esc(c.error)}</span>`;
+}
+function renderProxies() {
+  const j = JSON.stringify([proxies, groups.map(g => [g.id, g.name, g.proxyId])]);
+  if (j === proxyJson || document.activeElement?.classList.contains('px-grp')) return;
+  proxyJson = j;
+  $('proxyList').innerHTML = proxies.length ? proxies.map(p => {
+    const rest = groups.filter(g => g.proxyId !== p.id);
+    return `<div class="pxrow">
+      <span class="pn" ondblclick="renameProxy(${p.id})" title="ดับเบิลคลิกเพื่อเปลี่ยนชื่อ">🌐 ${esc(p.name)}</span>
+      <span class="pl">${esc(p.label)}</span>
+      ${pxCheck(p.check)}
+      <span class="gcell">${p.groupIds.map(gid => groups.find(g => g.id === gid)).filter(Boolean).map(g =>
+        `<span class="gchip">${esc(g.name)}<button onclick="setGroupProxy(${g.id}, null)" title="เลิกใช้ Proxy นี้กับกลุ่ม ${esc(g.name)}">×</button></span>`).join('')}
+        ${rest.length ? `<select class="grp-add px-grp" data-id="${p.id}" onchange="pickGroupForProxy(this)" title="ใช้ Proxy นี้กับกลุ่ม">
+          <option value="">+ กลุ่ม</option>${rest.map(g => `<option value="${g.id}">${esc(g.name)}${g.proxyId ? ' (ใช้ ' + esc(pxName(g.proxyId)) + ')' : ''}</option>`).join('')}</select>`
+          : groups.length ? '' : '<span style="color:var(--dim);font-size:12px">สร้างกลุ่มก่อน แล้วค่อยตั้ง Proxy ให้กลุ่ม</span>'}</span>
+      <span class="pr"><button onclick="testProxy(${p.id})">ทดสอบ</button><button onclick="renameProxy(${p.id})">✎</button><button class="danger" onclick="removeProxy(${p.id})">ลบ</button></span>
+    </div>`;
+  }).join('') : '<div style="color:var(--dim);font-size:13px">ยังไม่มี Proxy</div>';
+}
+function pxLine(uid) {
+  const a = acctProxy[uid];
+  if (!a) return '';
+  return a.conflict.length
+    ? `<span class="pxchip warn" title="บัญชีนี้อยู่หลายกลุ่มที่ใช้ Proxy ต่างกัน ใช้ ${esc(a.name)} (ของกลุ่มแรก) ไม่ใช้ ${esc(a.conflict.join(', '))}">🌐 ${esc(a.name)} ⚠</span>`
+    : `<span class="pxchip" title="คำขอของบัญชีนี้ผ่าน Proxy ${esc(a.name)}">🌐 ${esc(a.name)}</span>`;
 }
 
 function checkAll(on) { document.querySelectorAll('.acc-chk').forEach(c => { c.checked = on; on ? selected.add(+c.dataset.id) : selected.delete(+c.dataset.id); }); }
@@ -413,7 +505,9 @@ async function doRefresh() {
   if (!targetLoaded) { $('target').value = s.target || ''; targetLoaded = true; }
   renderGames(s.games || []);
   groups = s.groups || [];
+  proxies = s.proxies || []; acctProxy = s.accountProxies || {};
   renderGroups(s.accounts.length);
+  renderProxies();
   const pickingGroup = document.activeElement?.classList.contains('grp-add');
 
   const busy = !!s.queue;
@@ -439,7 +533,7 @@ async function doRefresh() {
         <td class="grip" title="ลากเพื่อสลับลำดับ" onmousedown="this.parentNode.draggable=true">⋮⋮</td>
         <td><input type="checkbox" class="chk acc-chk" data-id="${a.userId}" ${selected.has(a.userId) ? 'checked' : ''} onclick="pick(this)"></td>
         <td style="padding-right:0"><span class="slot ${running[a.userId] ? 'on' : ''}" title="ลำดับจอ (ลากเพื่อเปลี่ยน)">#${a.slot}</span></td>
-        <td class="name"><b>${esc(a.displayName)}</b><small>@${esc(a.username)}</small></td>
+        <td class="name"><b>${esc(a.displayName)}</b><small>@${esc(a.username)}</small>${pxLine(a.userId)}</td>
         <td><input type="text" class="note" data-id="${a.userId}" value="${esc(a.note)}" placeholder="—" onchange="saveNote(this)"></td>
         <td>${groupCell(a.userId)}</td>
         <td>${running[a.userId]

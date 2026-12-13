@@ -17,12 +17,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import proxy_util
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 STORE = os.path.join(HERE, "accounts.json")
 COOKIE = ".ROBLOSECURITY"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 _lock = threading.Lock()
+
+# Proxy ของบัญชี: server.py ตั้งให้ (บัญชี -> URL Proxy ของกลุ่มที่บัญชีอยู่ หรือ None = ต่อตรง)
+proxy_for = lambda user_id: None
 
 
 # ---------------- DPAPI ----------------
@@ -128,7 +133,7 @@ def _upsert(cookie, user):
 
 
 # ---------------- Roblox web API ----------------
-def _req(url, cookie, method="GET", headers=None, body=None):
+def _req(url, cookie, method="GET", headers=None, body=None, proxy=None):
     h = {"User-Agent": UA, "Cookie": f"{COOKIE}={cookie}", "Referer": "https://www.roblox.com/",
          "Origin": "https://www.roblox.com", "Accept": "application/json"}
     h.update(headers or {})
@@ -137,16 +142,20 @@ def _req(url, cookie, method="GET", headers=None, body=None):
         h["Content-Type"] = "application/json"
     r = urllib.request.Request(url, data=data, headers=h, method=method)
     try:
-        with urllib.request.urlopen(r, timeout=15) as resp:
+        with (proxy_util.opener(proxy).open if proxy else urllib.request.urlopen)(r, timeout=15) as resp:
             return resp.status, dict(resp.headers), resp.read()
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read()
+    except OSError as e:
+        if proxy:  # ไม่แอบต่อตรงแทน: ถ้า Proxy เสีย ให้ผู้ใช้รู้
+            raise proxy_util.ProxyError(f"{proxy_util.describe_error(e)} — {proxy_util.label(proxy)}") from None
+        raise
 
 
-def session_status(cookie):
+def session_status(cookie, proxy=None):
     """("ok", user) | ("moderated", None) = Roblox ลงโทษบัญชี (แบน/คำเตือนที่ยังไม่กดยอมรับ)
     | ("expired", None) = ต้องล็อกอินใหม่ | ("error", HTTP code)"""
-    code, _, body = _req("https://users.roblox.com/v1/users/authenticated", cookie)
+    code, _, body = _req("https://users.roblox.com/v1/users/authenticated", cookie, proxy=proxy)
     if code == 200:
         return "ok", json.loads(body)
     if code == 403 and b"moderated" in body.lower():
@@ -164,14 +173,14 @@ def whoami(cookie):
 MODERATED_MSG = "บัญชีโดน Roblox ลงโทษ (แบนหรือคำเตือน) — กด \"ดูบัญชี\" เพื่อดูรายละเอียด ถ้าเป็นคำเตือนให้กดยอมรับในหน้านั้น"
 
 
-def _auth_ticket(cookie):
+def _auth_ticket(cookie, proxy=None):
     url = "https://auth.roblox.com/v1/authentication-ticket"
     extra = {"RBXAuthenticationNegotiation": "1"}
-    code, hdr, _ = _req(url, cookie, "POST", extra, {})
+    code, hdr, _ = _req(url, cookie, "POST", extra, {}, proxy)
     token = {k.lower(): v for k, v in hdr.items()}.get("x-csrf-token")
     if token:
         extra["X-CSRF-TOKEN"] = token
-        code, hdr, _ = _req(url, cookie, "POST", extra, {})
+        code, hdr, _ = _req(url, cookie, "POST", extra, {}, proxy)
     ticket = {k.lower(): v for k, v in hdr.items()}.get("rbx-authentication-ticket")
     if not ticket:
         if code == 401:
@@ -180,32 +189,37 @@ def _auth_ticket(cookie):
     return ticket
 
 
-def _post_csrf(url, cookie, body):
+def _post_csrf(url, cookie, body, proxy=None):
     """POST ไปยัง API ของ Roblox ที่ต้องใช้ X-CSRF-TOKEN (ยิงครั้งแรกเพื่อรับ token แล้วยิงซ้ำ)"""
-    code, hdr, data = _req(url, cookie, "POST", {}, body)
+    code, hdr, data = _req(url, cookie, "POST", {}, body, proxy)
     token = {k.lower(): v for k, v in hdr.items()}.get("x-csrf-token")
     if code == 403 and token:
-        code, hdr, data = _req(url, cookie, "POST", {"X-CSRF-TOKEN": token}, body)
+        code, hdr, data = _req(url, cookie, "POST", {"X-CSRF-TOKEN": token}, body, proxy)
     return code, data
 
 
 _share_cache = {}
 
 
-def resolve_share(share_code, cookie=None):
+def resolve_share(share_code, cookie=None, proxy=None):
     """ลิงก์ roblox.com/share?code=...&type=Server -> (placeId, linkCode)
     API นี้ต้องล็อกอิน: ใช้ cookie ที่ให้มา หรือบัญชีที่บันทึกไว้บัญชีแรกที่ใช้ได้"""
     if share_code in _share_cache:
         return _share_cache[share_code]
-    cookies = [cookie] if cookie else []
+    cookies = [(cookie, proxy)] if cookie else []
     with _lock:
-        cookies += [_dec(a["cookie"]) for a in _load() if a.get("valid", True)]
+        accs = [a for a in _load() if a.get("valid", True)]
+    cookies += [(_dec(a["cookie"]), proxy_for(a["userId"])) for a in accs[:3]]
     if not cookies:
         raise ValueError("ลิงก์ share ต้องมีบัญชีที่บันทึกไว้อย่างน้อย 1 บัญชีเพื่ออ่านลิงก์")
     last = None
-    for ck in cookies[:3]:
-        code, data = _post_csrf("https://apis.roblox.com/sharelinks/v1/resolve-link", ck,
-                                {"linkId": share_code, "linkType": "Server"})
+    for ck, px in cookies[:3]:
+        try:
+            code, data = _post_csrf("https://apis.roblox.com/sharelinks/v1/resolve-link", ck,
+                                    {"linkId": share_code, "linkType": "Server"}, px)
+        except proxy_util.ProxyError as ex:
+            last = str(ex)
+            continue
         if code == 401:
             last = "บัญชีหมดอายุ"
             continue
@@ -221,7 +235,7 @@ def resolve_share(share_code, cookie=None):
     raise ValueError(f"อ่านลิงก์เซิร์ฟ VIP ไม่สำเร็จ ({last})")
 
 
-def parse_target(text, cookie=None):
+def parse_target(text, cookie=None, proxy=None):
     """รับลิงก์เกม / Place ID / ลิงก์เซิร์ฟ VIP (ทั้งแบบเก่าและแบบ share?code=) คืน (placeId, linkCode)"""
     text = (text or "").strip()
     if text.isdigit():
@@ -231,7 +245,7 @@ def parse_target(text, cookie=None):
         t = re.search(r"[?&]type=(\w+)", text)
         if t and t.group(1).lower() != "server":
             raise ValueError(f"ลิงก์ share ประเภท {t.group(1)} ยังไม่รองรับ — รองรับเฉพาะ type=Server (เซิร์ฟ VIP)")
-        return resolve_share(share.group(1), cookie)
+        return resolve_share(share.group(1), cookie, proxy)
     m = re.search(r"/games/(\d+)", text) or re.search(r"[?&]placeId=(\d+)", text, re.I)
     if not m:
         raise ValueError("ไม่เข้าใจลิงก์ — ใส่ Place ID, ลิงก์ roblox.com/games/... หรือลิงก์เซิร์ฟ VIP roblox.com/share?code=...")
@@ -297,8 +311,9 @@ def prefetch(user_id, target):
     try:
         with _lock:
             cookie = _dec(_get(user_id)["cookie"])
-        parse_target(target, cookie)
-        _prefetched[user_id] = (time.time(), target, _auth_ticket(cookie))
+        proxy = proxy_for(user_id)
+        parse_target(target, cookie, proxy)
+        _prefetched[user_id] = (time.time(), target, proxy, _auth_ticket(cookie, proxy))
     except Exception:
         pass
 
@@ -307,15 +322,18 @@ def launch(user_id, target):
     with _lock:
         acc = _get(user_id)
         cookie = _dec(acc["cookie"])
-    place_id, link_code = parse_target(target, cookie)
+    proxy = proxy_for(user_id)
+    place_id, link_code = parse_target(target, cookie, proxy)
     pre = _prefetched.pop(user_id, None)
     try:
-        if pre and pre[1] == target and time.time() - pre[0] < PREFETCH_MAX_AGE:
-            ticket = pre[2]
+        if pre and pre[1] == target and pre[2] == proxy and time.time() - pre[0] < PREFETCH_MAX_AGE:
+            ticket = pre[3]
         else:
-            ticket = _auth_ticket(cookie)
+            ticket = _auth_ticket(cookie, proxy)
+    except proxy_util.ProxyError:
+        raise
     except Exception:
-        st, _ = session_status(cookie)
+        st, _ = session_status(cookie, proxy)
         if st == "moderated":
             update_account(user_id, valid=False, moderated=True)
             raise PermissionError(MODERATED_MSG)
@@ -380,7 +398,7 @@ def account_for_cmdline(cmd):
 def check_account(user_id):
     with _lock:
         cookie = _dec(_get(user_id)["cookie"])
-    st, _ = session_status(cookie)
+    st, _ = session_status(cookie, proxy_for(user_id))
     if st == "error":
         raise RuntimeError("ตรวจไม่ได้ตอนนี้ ลองใหม่ภายหลัง")
     update_account(user_id, valid=st == "ok", moderated=st == "moderated")
@@ -441,7 +459,7 @@ def _read_cookie(port):
     return None
 
 
-def _login_worker(on_log, expect=None, on_done=None):
+def _login_worker(on_log, expect=None, on_done=None, proxy=None):
     """เปิด Chrome แบบปกติ (ไม่ถูกควบคุมอัตโนมัติ) ให้ผู้ใช้ล็อกอินเอง
     ระหว่างล็อกอินโปรแกรมแค่ดู URL ของแท็บผ่าน /json/list โดยไม่เกาะหน้าเว็บ
     พอหน้าเว็บพ้นหน้าล็อกอินแล้ว จึงต่อเข้าไปอ่าน cookie ครั้งเดียว แล้วปิดหน้าต่าง"""
@@ -454,8 +472,9 @@ def _login_worker(on_log, expect=None, on_done=None):
         return
     profile = tempfile.mkdtemp(prefix="roblox-login-")  # โปรไฟล์ใหม่เปล่าทุกครั้ง
     port = _free_port()
+    proxy_args, relay = proxy_util.chrome_args(proxy) if proxy else ([], None)
     proc = subprocess.Popen([exe, f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
-                             "--no-first-run", "--no-default-browser-check", "--new-window",
+                             "--no-first-run", "--no-default-browser-check", "--new-window", *proxy_args,
                              "https://www.roblox.com/login"])
     cookie, closed = None, False
     try:
@@ -493,7 +512,7 @@ def _login_worker(on_log, expect=None, on_done=None):
                 cookie = _read_cookie(port)
                 if not cookie:
                     continue
-                st, user = session_status(cookie)
+                st, user = session_status(cookie, proxy)
                 if st == "ok":
                     break
                 if st == "moderated":
@@ -515,6 +534,8 @@ def _login_worker(on_log, expect=None, on_done=None):
             proc.wait(5)
         except Exception:
             pass
+        if relay:
+            relay.close()
         time.sleep(0.5)
         shutil.rmtree(profile, ignore_errors=True)
         if not user:
@@ -548,8 +569,9 @@ def cancel_login():
     login_state["cancel"] = True
 
 
-def start_login(on_log=print, user_id=None, on_done=None):
-    """เปิดหน้าต่างล็อกอิน — ถ้าให้ user_id มา เป็นการล็อกอินใหม่ให้บัญชีเดิม (ต้องล็อกอินเป็นบัญชีนั้นเท่านั้น)"""
+def start_login(on_log=print, user_id=None, on_done=None, proxy=None):
+    """เปิดหน้าต่างล็อกอิน — ถ้าให้ user_id มา เป็นการล็อกอินใหม่ให้บัญชีเดิม (ต้องล็อกอินเป็นบัญชีนั้นเท่านั้น)
+    proxy: หน้าต่างล็อกอินใช้ Proxy นี้ (ล็อกอินใหม่ใช้ Proxy ของบัญชีนั้นเอง)"""
     if login_state["running"]:
         raise RuntimeError("มีหน้าต่างล็อกอินเปิดอยู่แล้ว")
     expect = None
@@ -557,6 +579,7 @@ def start_login(on_log=print, user_id=None, on_done=None):
         with _lock:
             a = _get(user_id)
         expect = {"userId": a["userId"], "username": a["username"]}
+        proxy = proxy_for(user_id)
     login_state.update(running=True, cancel=False, message=(
         f"ล็อกอินด้วยบัญชี @{expect['username']} ในหน้าต่างที่เปิดขึ้น…" if expect else "กำลังเปิดหน้าต่างล็อกอิน…"))
-    threading.Thread(target=_login_worker, args=(on_log, expect, on_done), daemon=True).start()
+    threading.Thread(target=_login_worker, args=(on_log, expect, on_done, proxy), daemon=True).start()

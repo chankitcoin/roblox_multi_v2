@@ -15,6 +15,7 @@ import accounts
 import anti_afk
 import handle_closer as hc
 import mutex_guard
+import proxy_util
 import window_util
 
 HOST, PORT = "127.0.0.1", 8787
@@ -183,7 +184,7 @@ def save_settings(s):
 def list_groups():
     """กลุ่มบัญชี [{id, name, userIds}] — ตัดบัญชีที่ถูกลบไปแล้วออก เรียงสมาชิกตามลำดับจอ"""
     slots = account_slots()
-    return [{"id": g["id"], "name": g["name"],
+    return [{"id": g["id"], "name": g["name"], "proxyId": g.get("proxyId"),
              "userIds": sorted((u for u in g.get("userIds", []) if u in slots), key=slots.get)}
             for g in load_settings().get("groups", [])]
 
@@ -201,6 +202,66 @@ def find_group(groups, gid):
     if not g:
         raise ValueError("ไม่พบกลุ่มนี้")
     return g
+
+
+# ---------------- Proxy ----------------
+# settings.json: "proxies": [{id, name, url (เข้ารหัส DPAPI)}], แต่ละกลุ่มมี "proxyId"
+# Proxy ตัวเดียวใช้กับหลายกลุ่มได้ บัญชีใช้ Proxy ของกลุ่มแรก (ตามลำดับกลุ่ม) ที่ตั้ง Proxy ไว้
+proxy_checks = {}  # {proxyId: ผลทดสอบล่าสุด}
+
+
+def _proxy_urls():
+    out = {}
+    for p in load_settings().get("proxies", []):
+        try:
+            out[p["id"]] = accounts._dec(p["url"])
+        except Exception:
+            pass  # ถอดรหัสไม่ได้ (ย้ายเครื่อง/เปลี่ยน Windows user) ถือว่าไม่มี
+    return out
+
+
+def list_proxies():
+    urls = _proxy_urls()
+    groups = list_groups()
+    return [{"id": p["id"], "name": p["name"],
+             "label": proxy_util.label(urls[p["id"]]) if p["id"] in urls else "ถอดรหัสไม่ได้ — ลบแล้วเพิ่มใหม่",
+             "groupIds": [g["id"] for g in groups if g.get("proxyId") == p["id"]],
+             "check": proxy_checks.get(p["id"])}
+            for p in load_settings().get("proxies", [])]
+
+
+def account_proxies():
+    """{userId: {"id", "name", "conflict": [ชื่อ Proxy อื่นที่ถูกข้าม]}} ของบัญชีที่อยู่ในกลุ่มที่มี Proxy"""
+    names = {p["id"]: p["name"] for p in load_settings().get("proxies", [])}
+    out = {}
+    for g in list_groups():
+        pid = g.get("proxyId")
+        if pid not in names:
+            continue
+        for uid in g["userIds"]:
+            if uid not in out:
+                out[uid] = {"id": pid, "name": names[pid], "conflict": []}
+            elif out[uid]["id"] != pid and names[pid] not in out[uid]["conflict"]:
+                out[uid]["conflict"].append(names[pid])
+    return out
+
+
+def proxy_for_user(user_id):
+    a = account_proxies().get(user_id)
+    return _proxy_urls().get(a["id"]) if a else None
+
+
+def test_proxy(pid):
+    url = _proxy_urls().get(pid)
+    if not url:
+        raise ValueError("ไม่พบ Proxy นี้")
+    proxy_checks[pid] = {"testing": True}
+    try:
+        ip, ms = proxy_util.check(url)
+        proxy_checks[pid] = {"ok": True, "ip": ip, "ms": ms, "at": time.strftime("%H:%M:%S")}
+    except Exception as ex:
+        proxy_checks[pid] = {"ok": False, "error": str(ex), "at": time.strftime("%H:%M:%S")}
+    return proxy_checks[pid]
 
 
 class UpdatePending(Exception):
@@ -969,7 +1030,8 @@ def status():
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": mutex_status(procs),
                 "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
-                "groups": list_groups(), "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES,
+                "groups": list_groups(), "proxies": list_proxies(), "accountProxies": account_proxies(),
+                "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES,
                 "challenged": sorted(challenged), "verifying": verifying["uid"], "waitVerify": state.get("waitVerify"),
                 "stuck": stuck_blocker()}
 
@@ -1053,7 +1115,19 @@ class Handler(BaseHTTPRequestHandler):
                 log("เปิด Roblox ใหม่")
                 return self._json({"ok": True})
             if self.path == "/api/account/add":
-                accounts.start_login(log)
+                # เพิ่มบัญชีตอนดูกลุ่มอยู่: ล็อกอินผ่าน Proxy ของกลุ่มนั้น แล้วใส่บัญชีเข้ากลุ่มให้เลย
+                gid = data.get("groupId")
+                g = find_group(list_groups(), int(gid)) if gid is not None else None
+                proxy = _proxy_urls().get(g["proxyId"]) if g else None
+
+                def joined(uid):
+                    def member(groups):
+                        grp = find_group(groups, g["id"])
+                        if uid not in grp.get("userIds", []):
+                            grp["userIds"] = grp.get("userIds", []) + [uid]
+                    edit_groups(member)
+                    log(f"ใส่บัญชีใหม่เข้ากลุ่ม {g['name']}")
+                accounts.start_login(log, on_done=joined if g else None, proxy=proxy)
                 return self._json({"ok": True})
             if self.path == "/api/account/relogin":
                 # บัญชีที่ต้องล็อกอินใหม่: เปิดหน้าล็อกอิน พอสำเร็จแล้วเปิดเกมให้เลย (ถ้าส่งลิงก์เกมมา)
@@ -1121,6 +1195,56 @@ class Handler(BaseHTTPRequestHandler):
                 gid = edit_groups(create)
                 log(f"สร้างกลุ่ม {name}")
                 return self._json({"ok": True, "id": gid})
+            if self.path == "/api/group/proxy":
+                # ตั้ง Proxy ให้กลุ่ม (proxyId = null คือไม่ใช้) — Proxy ตัวเดียวตั้งให้หลายกลุ่มได้
+                gid, pid = int(data["id"]), data.get("proxyId")
+                pid = None if pid in (None, "") else int(pid)
+                if pid is not None and pid not in {p["id"] for p in load_settings().get("proxies", [])}:
+                    return self._json({"error": "ไม่พบ Proxy นี้"}, 400)
+                def set_proxy(groups):
+                    g = find_group(groups, gid)
+                    g["proxyId"] = pid
+                    return g["name"]
+                name = edit_groups(set_proxy)
+                pname = next((p["name"] for p in load_settings().get("proxies", []) if p["id"] == pid), None)
+                log(f"กลุ่ม {name}: {'ใช้ Proxy ' + pname if pname else 'เลิกใช้ Proxy'}")
+                return self._json({"ok": True})
+            if self.path == "/api/proxy/add":
+                name = str(data.get("name", "")).strip()[:40]
+                url = proxy_util.parse(data.get("proxy"))
+                s = load_settings()
+                proxies = s.get("proxies", [])
+                if url in _proxy_urls().values():
+                    return self._json({"error": "มี Proxy นี้อยู่แล้ว"}, 400)
+                pid = max((p["id"] for p in proxies), default=0) + 1
+                proxies.append({"id": pid, "name": name or proxy_util.label(url).split(" ")[0], "url": accounts._enc(url)})
+                save_settings({**s, "proxies": proxies})
+                log(f"เพิ่ม Proxy {proxy_util.label(url)}")
+                threading.Thread(target=test_proxy, args=(pid,), daemon=True).start()
+                return self._json({"ok": True, "id": pid})
+            if self.path == "/api/proxy/rename":
+                name = str(data.get("name", "")).strip()[:40]
+                if not name:
+                    return self._json({"error": "ตั้งชื่อก่อน"}, 400)
+                s = load_settings()
+                for p in s.get("proxies", []):
+                    if p["id"] == int(data["id"]):
+                        p["name"] = name
+                save_settings(s)
+                return self._json({"ok": True})
+            if self.path == "/api/proxy/remove":
+                pid = int(data["id"])
+                s = load_settings()
+                s["proxies"] = [p for p in s.get("proxies", []) if p["id"] != pid]
+                for g in s.get("groups", []):
+                    if g.get("proxyId") == pid:
+                        g["proxyId"] = None
+                save_settings(s)
+                proxy_checks.pop(pid, None)
+                log(f"ลบ Proxy {pid}")
+                return self._json({"ok": True})
+            if self.path == "/api/proxy/test":
+                return self._json({"ok": True, **test_proxy(int(data["id"]))})
             if self.path == "/api/group/rename":
                 name = str(data.get("name", "")).strip()[:40]
                 if not name:
@@ -1281,6 +1405,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     mutex_guard.start()
+    accounts.proxy_for = proxy_for_user
     set.update(challenged, load_settings().get("challenged", []))
     anti_afk.start(get_pids=lambda: [p["pid"] for p in hc.list_roblox()],
                    is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
