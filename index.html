@@ -233,6 +233,15 @@ function killAcc(id, name) {
 function killOwner(pid, name) {
   if (confirm(`ปิดจอ Roblox ของ ${name} (PID ${pid}) จอเดียว เพื่อให้เปิดจอใหม่ได้?`)) api('/api/kill', { pid });
 }
+function killTray(pid, nWin) {
+  const warn = nWin ? `\n\n⚠ ตอนนี้ยังมี Roblox เปิดอยู่ ${nWin} จอ — ถ้าปิดแล้วจอใหม่แครช ให้กด ล้างแคชจอค้าง` : '';
+  if (confirm(`ปิดโปรเซสเบื้องหลังของ Roblox (PID ${pid})?${warn}`)) api('/api/kill', { pid, force: true });
+}
+async function unstick() {
+  const j = await api('/api/unstick', {}, true);
+  if (j.error === 'not found') toast('เซิร์ฟเวอร์ยังเป็นเวอร์ชันเก่า — ปิด start.bat แล้วเปิดใหม่ก่อน');
+  else if (!j.error) toast(j.fixed ? `ล้างแคชจอค้างแล้ว (${j.fixed}) เปิดจอใหม่ได้` : 'ไม่พบหน้าต่างค้าง ปลดสถานะค้างแล้ว ลองเปิดใหม่ได้');
+}
 async function stopQueue() {
   const j = await api('/api/queue/stop', {}, true);
   if (j.error === 'not found') toast('เซิร์ฟเวอร์ยังเป็นเวอร์ชันเก่า ยังไม่มีปุ่มนี้ — ปิดทุกจอแล้วรีสตาร์ท start.bat ก่อน');
@@ -603,7 +612,7 @@ async function doRefresh() {
   else { me.className = 'pill warn'; me.textContent = '🛡 กันจอปิดต่อกัน: รอ'; me.title = 'มีจอ Roblox เป็นจอหลักอยู่ จะเริ่มทำงานเมื่อจอนั้นปิด (ปิดจอ Roblox ทั้งหมดแล้วเปิดใหม่จะเริ่มทันที)'; }
   const sw = $('stuckWarn');
   sw.style.display = s.stuck ? '' : 'none';
-  if (s.stuck) sw.innerHTML = `⚠ <b>เปิดจอใหม่ไม่ได้:</b> ${esc(s.stuck)}`;
+  if (s.stuck) sw.innerHTML = `⚠ <b>เปิดจอใหม่ไม่ได้:</b> ${esc(s.stuck)} <button onclick="unstick()">🧹 ล้างแคชจอค้าง</button>`;
   const o = !m.held && m.owner, mw = $('mutexWarn');
   mw.style.display = o ? '' : 'none';
   if (o) {
@@ -616,14 +625,15 @@ async function doRefresh() {
   const nWin = s.procs.filter(p => p.window).length, nBg = s.procs.length - nWin;
   $('procCount').textContent = s.procs.length ? `${nWin} จอ${nBg ? ` · เบื้องหลัง ${nBg} โปรเซส` : ''}` : '';
   if (!pickingGroup) $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
-    <tr class="${p.window ? '' : 'bg'}" title="${p.window ? '' : 'โปรเซสที่ Roblox ทิ้งไว้เบื้องหลังหลังปิดจอ ไม่มีหน้าต่าง อย่าปิดทีละตัว (Roblox จะค้าง) ถ้าต้องปิดให้กด ปิดทุกจอ'}"><td>${!p.window ? '<span class="slot">–</span>' : p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
+    <tr class="${p.window ? '' : 'bg'}" title="${p.window ? '' : 'โปรเซสที่ Roblox ทิ้งไว้เบื้องหลังหลังปิดจอ ไม่มีหน้าต่าง ถ้ายังมีจออื่นเปิดอยู่ การปิดทีละตัวอาจทำให้ Roblox ค้าง (ปลอดภัยที่สุดคือกด ปิดทุกจอ)'}"><td>${!p.window ? '<span class="slot">–</span>' : p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
     <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
     <td>${p.account ? groupCell(p.account.userId) : ''}</td>
     <td class="num">${esc(p.memory)}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
     <td><div class="acts">
       ${p.window ? `<button onclick="focusPid(${p.pid})">แสดงจอ</button>` : ''}
-      ${p.window ? `<button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>` : ''}
+      ${p.window ? `<button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>`
+        : `<button class="danger" onclick="killTray(${p.pid}, ${nWin})">ปิด task</button>`}
     </div></td></tr>`).join('')
     : '<tr><td colspan="7" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
 

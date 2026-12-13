@@ -18,6 +18,7 @@ import anti_afk
 import handle_closer as hc
 import mutex_guard
 import proxy_util
+import roblox_shm
 import window_util
 
 HOST, PORT = "127.0.0.1", 8787
@@ -610,14 +611,37 @@ def _mark_stuck(name):
         return
     stuck.update(since=time.strftime("%H:%M:%S"), name=name)
     log(f"{name}: เปิดไม่ขึ้นเพราะ Roblox ค้าง (จำหน้าต่างของโปรเซสที่ปิดไปแล้วไว้) — "
-        f"เปิดจอใหม่จะแครชทุกจอ ต้องกด ปิดทุกจอ แล้วรีสตาร์ท start.bat ก่อน")
+        f"เปิดจอใหม่จะแครชทุกจอ กด ล้างแคชจอค้าง ก่อน")
 
 
 def stuck_blocker():
     if not stuck["since"]:
         return None
     return (f"Roblox ค้างตั้งแต่ {stuck['since']} (จอ {stuck['name']} แครชตอนเปิด) — เปิดจอใหม่จะแครชทุกจอ "
-            f"ต้องกด ปิดทุกจอ แล้วปิด start.bat เปิดใหม่ก่อน")
+            f"กด ล้างแคชจอค้าง ก่อน (ถ้ายังแครชอีก ต้องกด ปิดทุกจอ)")
+
+
+def heal_shm():
+    """ลบหน้าต่างของโปรเซสที่ปิดไปแล้วออกจากหน่วยความจำร่วมของ Roblox (สาเหตุที่จอใหม่แครช ดู roblox_shm.py)
+    เรียกก่อนเปิดจอทุกครั้ง และตอนกดปุ่ม ล้างแคชจอค้าง คืนจำนวนที่ล้าง"""
+    try:
+        fixed = roblox_shm.heal(hc.get_exe_path(p["pid"]) for p in hc.list_roblox())
+    except Exception as ex:
+        log(f"ล้างแคชจอค้างไม่ได้ ({ex})")
+        return 0
+    for _exe, hwnd, pid in fixed:
+        log(f"ล้างแคชจอค้าง: Roblox ยังจำหน้าต่าง {hwnd:#x} ของโปรเซส PID {pid} ที่ปิดไปแล้ว — ลบออกแล้ว")
+    return len(fixed)
+
+
+def unstick():
+    """ปุ่ม ล้างแคชจอค้าง: ล้างหน้าต่างที่ค้างใน shm แล้วปลดสถานะ Roblox ค้าง ให้เปิดจอใหม่ได้โดยไม่ต้องปิดทุกจอ"""
+    n = heal_shm()
+    was = stuck["since"]
+    stuck.update(since=None, name=None)
+    if was or not n:
+        log("ล้างแคชจอค้างแล้ว" + ("" if n else " (ไม่พบหน้าต่างค้างใน Roblox)") + " — ลองเปิดจอใหม่ได้ ถ้ายังแครชอีกให้กด ปิดทุกจอ")
+    return n
 
 
 def _wait_prev_joined():
@@ -690,6 +714,24 @@ def _quit_tray_locked(timeout, settle):
     if quit:
         log(f"ปิดโปรเซสเบื้องหลังของ Roblox {len(quit)} ตัว")
     return len(quit)
+
+
+def _kill_tray(pid, wait=5):
+    """ปิดโปรเซสเบื้องหลัง (tray) ตัวเดียวตามที่ผู้ใช้สั่ง: ส่ง WM_QUIT ให้ออกเองแบบปกติก่อน ไม่ออกภายใน wait วินาทีค่อย taskkill /F
+    ปลอดภัยเฉพาะตอนไม่มีจอ Roblox อื่นเปิดอยู่ (ดูหมายเหตุท้าย _kill) — หน้าเว็บเตือนผู้ใช้ก่อนแล้ว
+    ไม่ปิดภายใน HANDOFF_GAP วินาทีหลังสั่งเปิดจอ เพราะ Roblox อาจกำลังส่งเกมเข้าโปรเซสนี้"""
+    with tray_lock:
+        while time.time() - _last_launch[0] < HANDOFF_GAP:
+            time.sleep(0.5)
+        end = time.time() + wait
+        while time.time() < end and pid in {p["pid"] for p in hc.list_roblox()}:
+            window_util.quit_tray([pid])
+            time.sleep(0.5)
+        if pid in {p["pid"] for p in hc.list_roblox()}:
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+            log(f"PID {pid}: โปรเซสเบื้องหลังไม่ออกเองภายใน {wait} วินาที บังคับปิด")
+            time.sleep(0.5)
+        heal_shm()  # โปรเซสที่ปิดไปอาจทิ้งหน้าต่างของมันไว้ใน shm
 
 
 def _kill(pids, wait=CLOSE_WAIT):
@@ -944,6 +986,7 @@ def launch_one(user_id, target, force=False, verify=False, gen=None, qid=None):
     # จากไฟล์นี้มาทับไอดีตัวเอง แล้วโดน 403 / ขอยืนยันตัวตน และกลายเป็นไอดีเดียวกับจออื่น
     # (log 12/12 14:24: จอ dkajop324 เปลี่ยนเป็น rbxuid ของ oppeoo782, จอ fcjdaihuhu เปลี่ยนเป็นของ dkajop324)
     _clear_cookie_file()
+    heal_shm()  # ถ้า Roblox ยังจำหน้าต่างของโปรเซสที่ปิดไปแล้ว จอนี้จะแครชทันที
     logs_before = _player_logs()
     if gen is not None and gen != queue_gen[0]:  # กด ปิดทุกจอ ระหว่างรอ
         raise QueueCancelled()
@@ -1055,7 +1098,7 @@ def run_queue(user_ids, target, force=False, verify=False):
                 time.sleep(0.3)
                 continue
             if stale[0] or stuck["since"]:
-                log("หยุดเปิดต่อ: Roblox ค้าง — กด ปิดทุกจอ แล้วรีสตาร์ท start.bat")
+                log("หยุดเปิดต่อ: Roblox ค้าง — กด ล้างแคชจอค้าง แล้วเปิดใหม่")
                 break
             uid, tries = pending.pop(0)
             slots.acquire()  # รอให้มีช่องว่าง (จอที่กำลังโหลดไม่เกิน PARALLEL)
@@ -1538,12 +1581,16 @@ class Handler(BaseHTTPRequestHandler):
                     _kill([pid])
                 elif pid == mutex_guard.owner_pid():  # จอที่แย่ง Mutex ไปถือ: ต้องปิดถึงจะเปิดจอใหม่ได้
                     subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
-                else:
-                    # โปรเซสเบื้องหลัง (tray): บังคับปิดแล้ว Roblox ค้าง จอใหม่ทุกจอแครช — ใช้ ปิดทุกจอ แทน
+                elif not data.get("force"):
+                    # โปรเซสเบื้องหลัง (tray): ปิดตอนมีจออื่นเปิดอยู่ Roblox อาจค้าง จอใหม่แครช — ต้องยืนยัน (force) ก่อน
                     return self._json({"error": "ไม่ปิดโปรเซสเบื้องหลังของ Roblox ทีละตัว (ปิดแล้ว Roblox จะค้าง "
                                                 "เปิดจอใหม่ไม่ได้) ถ้าต้องการปิดจริง กด ปิดทุกจอ"}, 409)
+                else:
+                    _kill_tray(pid)
                 log(f"PID {pid}: ปิดโปรแกรมแล้ว")
                 return self._json({"ok": True})
+            if self.path == "/api/unstick":
+                return self._json({"ok": True, "fixed": unstick()})
             if self.path == "/api/queue/stop":
                 # หยุดฉุกเฉิน: เลิกเปิดบัญชีที่เหลือในคิว (รวมที่หยุดรอยืนยันตัวตน) แต่ไม่ปิดจอที่เปิดอยู่
                 had = bool(state["queue"])
@@ -1559,6 +1606,7 @@ class Handler(BaseHTTPRequestHandler):
                 pids = [p["pid"] for p in hc.list_roblox()]
                 for pid in pids:
                     subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+                stuck.update(since=None, name=None)  # ไม่เหลือจอ Roblox: หน่วยความจำร่วมที่ค้างหายไปด้วย
                 log(f"ปิดโปรแกรม Roblox ทั้งหมดแล้ว ({len(pids)} โปรเซส)")
                 return self._json({"ok": True, "count": len(pids)})
         except Exception as ex:
