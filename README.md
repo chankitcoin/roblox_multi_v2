@@ -42,6 +42,7 @@ pip install -r requirements.txt
 | `accounts.py` | เก็บบัญชี (DPAPI), หน้าต่างล็อกอิน, ticket, แปลงลิงก์ |
 | `proxy_util.py` | อ่าน/ทดสอบ HTTP Proxy และตัวส่งต่อ Proxy ให้หน้าต่างล็อกอิน |
 | `ram_util.py` | เคลียร์/จำกัด RAM ของแต่ละจอ |
+| `gpu_mem.py` | อ่านหน่วยความจำการ์ดจอ (VRAM) ของแต่ละจอ |
 | `gpu_saver.py` | โหมดประหยัด GPU (FFlag + คุณภาพกราฟิก) |
 | `window_util.py` | ดึงหน้าต่าง Roblox ขึ้นมาด้านหน้า |
 | `index.html` | หน้าควบคุม |

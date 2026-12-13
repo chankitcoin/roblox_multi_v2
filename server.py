@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import accounts
 import anti_afk
+import gpu_mem
 import gpu_saver
 import handle_closer as hc
 import mutex_guard
@@ -1201,6 +1202,7 @@ def status():
         acc = account_for_pid(p["pid"])
         p["account"] = {"userId": acc["userId"], "username": acc["username"], "displayName": acc["displayName"], "note": acc["note"]} if acc else None
         p["slot"] = slots.get(acc["userId"]) if acc else None
+        p["gpuMB"], p["gpuSharedMB"] = gpu_mem.usage_mb(p["pid"])
         p["ramLimit"] = ram_limit_for(acc["userId"] if acc else None, limits)
         procs.append(p)
     # เรียงตามลำดับจอ จอที่ไม่รู้บัญชีไปท้าย โปรเซสเบื้องหลังที่ไม่มีหน้าต่างไว้ท้ายสุด
@@ -1688,6 +1690,7 @@ if __name__ == "__main__":
     anti_afk.start(get_pids=lambda: [p["pid"] for p in hc.list_roblox()],
                    is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
                    log=log, settings=load_settings().get("antiAfk"))
+    gpu_mem.start()
     ram_util.start(get_windows=ram_windows, limit_for=ram_limit_for,
                    is_busy=lambda: bool(state["queue"]),
                    log=log, saved=load_settings().get("ram"))
