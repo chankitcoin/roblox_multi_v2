@@ -59,7 +59,6 @@
   .afkbar { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 12px; font-size:14px; }
   .afkbar select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; font:inherit; }
   .afkbar button { padding:5px 12px; font-size:13px; }
-  .gpumem { color:var(--text); font-size:12px; }
   .ramsel { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 4px; font:inherit; font-size:12px; margin-top:3px; }
   .afkinfo { color:var(--dim); font-size:13px; margin-left:auto; }
   .pill.run { background:#4f8cff26; color:#7aa7ff; }
@@ -171,13 +170,13 @@
     <span id="ramInfo" class="afkinfo"></span>
   </div>
   <div class="bar afkbar">
-    <div id="gpu" class="toggle" style="margin-left:0" onclick="toggleGpu()" title="กราฟิกต่ำสุด เท็กซ์เจอร์ต่ำสุด ปิดเงา/AA/Post-FX/หญ้า และจำกัด FPS ให้แต่ละจอใช้ GPU และ RAM น้อยลง (มีผลกับจอที่เปิดใหม่)"><div class="sw"></div><span>โหมดประหยัด GPU</span></div>
+    <div id="gpu" class="toggle" style="margin-left:0" onclick="toggleGpu()" title="กราฟิกต่ำสุด เท็กซ์เจอร์ต่ำสุด ปิด AA/หญ้า และจำกัด FPS (ผ่านค่า Maximum Frame Rate ของ Roblox) ให้แต่ละจอใช้ GPU และ RAM น้อยลง (มีผลกับจอที่เปิดใหม่)"><div class="sw"></div><span>โหมดประหยัด GPU</span></div>
     <label>จำกัด FPS <select id="gpuFps" onchange="api('/api/gpu',{fps:+this.value},true)"></select></label>
     <span class="afkinfo">มีผลกับจอที่เปิดใหม่ (จอที่เปิดอยู่ต้องปิดแล้วเปิดใหม่)</span>
   </div>
   <table>
-    <thead><tr><th style="width:60px">จอ</th><th>PID</th><th>บัญชี</th><th>กลุ่ม</th><th class="num" title="RAM เครื่อง / หน่วยความจำการ์ดจอ (VRAM) / ค่าจำกัด RAM">หน่วยความจำ / GPU / จำกัด</th><th>สถานะ Event</th><th></th></tr></thead>
-    <tbody id="rows"><tr><td colspan="7" class="empty">กำลังโหลด…</td></tr></tbody>
+    <thead><tr><th style="width:60px">จอ</th><th>PID</th><th>บัญชี</th><th>กลุ่ม</th><th class="num" title="RAM ของเครื่องที่จอนี้ใช้จริง และค่าจำกัด RAM">RAM เครื่อง / จำกัด</th><th class="num" title="หน่วยความจำการ์ดจอ (VRAM) ที่จอนี้ใช้">แรม GPU</th><th>สถานะ Event</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="8" class="empty">กำลังโหลด…</td></tr></tbody>
   </table>
 
   <h3>บันทึก</h3>
@@ -246,9 +245,9 @@ function renderRam(r) {
     r.lastRun ? `ล่าสุด ${r.lastRun} (${r.lastCount} จอ คืน ~${Math.round(r.lastFreed / 1048576)} MB)` : ''].filter(Boolean).join(' · ');
 }
 function gpuLine(p) {
-  if (p.gpuMB == null) return '';
+  if (p.gpuMB == null) return '<span style="color:var(--dim)">-</span>';
   const tip = `หน่วยความจำการ์ดจอ (Dedicated) ${p.gpuMB} MB · RAM เครื่องที่การ์ดจอยืมใช้ (Shared) ${p.gpuSharedMB ?? 0} MB`;
-  return `<br><small class="gpumem" title="${tip}">GPU ${p.gpuMB.toLocaleString()} MB${p.gpuSharedMB ? ` <span style="color:var(--dim)">+${p.gpuSharedMB} shared</span>` : ''}</small>`;
+  return `<span title="${tip}">${p.gpuMB.toLocaleString()} MB</span>${p.gpuSharedMB ? `<br><small style="color:var(--dim)" title="${tip}">+${p.gpuSharedMB} MB shared</small>` : ''}`;
 }
 function ramCell(p, limits) {
   if (!p.account || !p.window) return p.ramLimit ? `<small style="color:var(--dim)">≤ ${mbLabel(p.ramLimit)}</small>` : '';
@@ -678,13 +677,14 @@ async function doRefresh() {
     <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
     <td>${p.account ? groupCell(p.account.userId) : ''}</td>
-    <td class="num">${p.memMB != null ? `RAM ${p.memMB.toLocaleString()} MB` : esc(p.memory)}${gpuLine(p)}<br>${ramCell(p, s.ramLimits || {})}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
+    <td class="num">${p.memMB != null ? `${p.memMB.toLocaleString()} MB` : esc(p.memory)}<br>${ramCell(p, s.ramLimits || {})}</td>
+    <td class="num">${gpuLine(p)}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
     <td><div class="acts">
       ${p.window ? `<button onclick="focusPid(${p.pid})">แสดงจอ</button>` : ''}
       ${p.window ? `<button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>`
         : `<button class="danger" onclick="killTray(${p.pid}, ${nWin})">ปิด task</button>`}
     </div></td></tr>`).join('')
-    : '<tr><td colspan="7" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
+    : '<tr><td colspan="8" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
 
   $('log').textContent = s.log.join('\n') || '—';
 }

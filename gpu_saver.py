@@ -2,9 +2,10 @@
 
 ทำ 2 อย่างก่อนเปิดจอใหม่ทุกครั้ง (Roblox อ่านค่าพวกนี้ตอนเริ่มจอ จอที่เปิดอยู่แล้วไม่เปลี่ยน):
 1. ClientAppSettings.json ในทุกโฟลเดอร์ Versions\\*\\ClientSettings — ใส่ FFlag กราฟิกต่ำ
-   (เท็กซ์เจอร์ต่ำสุด, ปิด MSAA/เงา/Post-FX/หญ้า, จำกัด FPS) แฟล็กที่ Roblox ไม่ยอมรับจะถูกเมินเฉยๆ ไม่ทำให้เกมพัง
+   (เท็กซ์เจอร์ต่ำสุด, ปิด MSAA/หญ้า, คุณภาพเรนเดอร์ระดับ 1) แฟล็กที่ Roblox ไม่ยอมรับจะถูกเมินเฉยๆ ไม่ทำให้เกมพัง
    เก็บแฟล็กอื่นของผู้ใช้ไว้ตามเดิม ลบเฉพาะแฟล็กของเราเมื่อปิดโหมด
-2. GlobalBasicSettings_13.xml — ตั้งคุณภาพกราฟิกเป็นระดับ 1 (ต่ำสุด) และจำค่าเดิมไว้คืนตอนปิดโหมด
+2. GlobalBasicSettings_13.xml — ตั้งคุณภาพกราฟิกเป็นระดับ 1 (ต่ำสุด) และ FramerateCap (จำกัด FPS)
+   จำค่าเดิมไว้คืนตอนปิดโหมด
 """
 import glob
 import json
@@ -16,22 +17,23 @@ BASIC = os.path.join(ROBLOX, "GlobalBasicSettings_13.xml")
 FPS_CHOICES = [5, 10, 15, 20, 30, 45, 60]
 
 
-def flags(fps):
+def flags(fps=None):
+    # เฉพาะแฟล็กที่ Roblox ยอมรับ (log 14/12/2026: "Denied local configuration" กับ
+    # DFIntTaskSchedulerTargetFps, FFlagDisablePostFx, FIntRenderShadowIntensity, FIntTerrainArraySliceSize)
+    # FPS จึงจำกัดผ่าน FramerateCap ใน GlobalBasicSettings แทน (ดู low_settings)
     return {
-        "DFIntTaskSchedulerTargetFps": int(fps),       # จำกัด FPS
         "DFFlagTextureQualityOverrideEnabled": True,   # เท็กซ์เจอร์ต่ำสุด (ลด VRAM มากที่สุด)
         "DFIntTextureQualityOverride": 0,
         "FIntDebugForceMSAASamples": 0,                # ปิด anti-aliasing
         "DFIntDebugFRMQualityLevelOverride": 1,        # คุณภาพเรนเดอร์ระดับ 1
-        "FIntRenderShadowIntensity": 0,                # ปิดเงา
-        "FFlagDisablePostFx": True,                    # ปิด Bloom/Blur/SunRays
         "FIntFRMMinGrassDistance": 0,                  # ไม่วาดหญ้า
         "FIntFRMMaxGrassDistance": 0,
-        "FIntTerrainArraySliceSize": 4,                # เท็กซ์เจอร์ภูมิประเทศเล็ก
     }
 
 
-OUR_KEYS = set(flags(30))
+# แฟล็กที่รุ่นก่อนเคยใส่ (Roblox ปฏิเสธ) ยังนับเป็นของเรา เพื่อลบออกจากไฟล์เดิม
+OUR_KEYS = set(flags()) | {"DFIntTaskSchedulerTargetFps", "FFlagDisablePostFx",
+                           "FIntRenderShadowIntensity", "FIntTerrainArraySliceSize"}
 
 
 def _version_dirs():
@@ -75,7 +77,7 @@ def apply_flags(enabled, fps):
     return changed
 
 
-_QUALITY = (("int", "GraphicsQualityLevel"), ("token", "SavedQualityLevel"))
+_QUALITY = (("int", "GraphicsQualityLevel"), ("token", "SavedQualityLevel"), ("int", "FramerateCap"))
 
 
 def read_quality():
@@ -93,7 +95,7 @@ def read_quality():
 
 
 def set_quality(values):
-    """values: {"GraphicsQualityLevel": n, "SavedQualityLevel": n} — Roblox อ่านตอนเริ่มจอ"""
+    """values: {"GraphicsQualityLevel": n, "SavedQualityLevel": n, "FramerateCap": n} — Roblox อ่านตอนเริ่มจอ"""
     try:
         with open(BASIC, encoding="utf-8", newline="") as f:
             xml = f.read()
@@ -111,4 +113,6 @@ def set_quality(values):
     return True
 
 
-LOW_QUALITY = {"GraphicsQualityLevel": 1, "SavedQualityLevel": 1}
+def low_settings(fps):
+    """กราฟิกระดับ 1 และ FPS สูงสุด (FramerateCap = ค่า "Maximum Frame Rate" ในเมนูของ Roblox, -1 = ไม่จำกัด)"""
+    return {"GraphicsQualityLevel": 1, "SavedQualityLevel": 1, "FramerateCap": int(fps)}

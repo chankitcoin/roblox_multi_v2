@@ -494,7 +494,7 @@ def prepare_gpu():
     g = gpu_setting()
     if g["enabled"]:
         gpu_saver.apply_flags(True, g["fps"])
-        gpu_saver.set_quality(gpu_saver.LOW_QUALITY)
+        gpu_saver.set_quality(gpu_saver.low_settings(g["fps"]))
 
 
 def small_window_setting():
@@ -1605,11 +1605,11 @@ class Handler(BaseHTTPRequestHandler):
                     if backup is None:
                         backup = gpu_saver.read_quality() or {}
                     gpu_saver.apply_flags(True, g["fps"])
-                    gpu_saver.set_quality(gpu_saver.LOW_QUALITY)
+                    gpu_saver.set_quality(gpu_saver.low_settings(g["fps"]))
                 else:
                     gpu_saver.apply_flags(False, g["fps"])
-                    if backup:
-                        gpu_saver.set_quality(backup)
+                    # backup ที่จำไว้ก่อนรุ่นนี้ไม่มี FramerateCap: คืนเป็นไม่จำกัด (-1 ค่าเริ่มต้นของ Roblox)
+                    gpu_saver.set_quality(dict({"FramerateCap": -1}, **(backup or {})))
                     backup = None
                 set_setting("gpuSaver", dict(g, backup=backup))
                 log(f"โหมดประหยัด GPU: {'เปิด (FPS ' + str(g['fps']) + ', กราฟิกต่ำสุด) มีผลกับจอที่เปิดใหม่' if g['enabled'] else 'ปิด (คืนค่ากราฟิกเดิม) มีผลกับจอที่เปิดใหม่'}")
