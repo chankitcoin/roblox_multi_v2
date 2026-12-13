@@ -471,30 +471,98 @@ def ram_limit_for(uid, limits=None):
     return ram_util.state["defaultLimit"]
 
 
+_ram_released = set()  # จอที่ผู้ใช้เปิดเองที่ปลดค่าจำกัด RAM ให้แล้ว
+
+
 def ram_windows():
-    """{pid: userId} ของจอ Roblox ที่มีหน้าต่าง (ไม่ยุ่งกับโปรเซสเบื้องหลัง)"""
+    """{pid: userId} ของจอ Roblox ที่เปิดจากโปรแกรม (มีบัญชีในโปรแกรม) และมีหน้าต่าง
+    จอที่ผู้ใช้เปิดเอง (ไม่รู้บัญชี) ไม่เคลียร์/ไม่จำกัด RAM — ถ้าเคยถูกจำกัดไว้ (รุ่นก่อน) ปลดให้ครั้งเดียว"""
     pids = [p["pid"] for p in hc.list_roblox()]
     out = {}
     for pid in window_util.main_windows(pids):
         acc = account_for_pid(pid)
-        out[pid] = acc["userId"] if acc else None
+        if acc:
+            out[pid] = acc["userId"]
+        elif pid not in _ram_released:
+            _ram_released.add(pid)
+            try:
+                ram_util.set_limit(pid, 0)
+                ram_util.set_memory_priority(pid, False)
+            except OSError:
+                pass
+    _ram_released.intersection_update(pids)
     return out
 
 
 # ---- โหมดประหยัด GPU ----
-# settings.json: "gpuSaver": {enabled, fps, backup: คุณภาพกราฟิกเดิมของผู้ใช้ (คืนตอนปิดโหมด)}
+# settings.json: "gpuSaver": {enabled, fps, backup: คุณภาพกราฟิกของผู้ใช้เอง (ค่าในไฟล์ตอนไม่มีจอกำลังเปิด)}
+# ไฟล์ตั้งค่าของ Roblox ใช้ร่วมกันทุกจอ (รวมเกมที่ผู้ใช้เปิดเอง) จึงใส่ค่าต่ำเฉพาะช่วงที่โปรแกรมกำลังเปิดจอ
+# (Roblox อ่านตอนเริ่มจอ) แล้วคืนค่าของผู้ใช้ทันทีที่จอขึ้น — ดู gpu_guard_loop
+GPU_HOLD = 90  # ใส่ค่าต่ำค้างไว้นานสุดกี่วินาทีต่อจอ ถ้าไม่เห็นจอขึ้น
+_gpu_hold = {}  # {userId: เวลาหมดอายุ} จอที่กำลังเปิดและยังต้องใช้ค่าต่ำ
+_gpu_lock = threading.Lock()
+
+
 def gpu_setting():
     g = load_settings().get("gpuSaver") or {}
     fps = g.get("fps") if g.get("fps") in gpu_saver.FPS_CHOICES else 30
     return {"enabled": bool(g.get("enabled")), "fps": fps}
 
 
-def prepare_gpu():
+def prepare_gpu(user_id):
     """ก่อนเปิดจอใหม่: ใส่ค่ากราฟิกต่ำ (Roblox อ่านตอนเริ่มจอ และอาจติดตั้งเวอร์ชันใหม่ที่ยังไม่มีแฟล็ก)"""
     g = gpu_setting()
     if g["enabled"]:
-        gpu_saver.apply_flags(True, g["fps"])
-        gpu_saver.set_quality(gpu_saver.low_settings(g["fps"]))
+        with _gpu_lock:
+            _gpu_hold[user_id] = time.time() + GPU_HOLD
+            gpu_saver.apply_flags(True, g["fps"])
+            gpu_saver.set_quality(gpu_saver.low_settings(g["fps"]))
+
+
+def release_gpu(user_id):
+    """จอของบัญชีนี้ขึ้นแล้ว (อ่านค่าไปแล้ว): ไม่ต้องค้างค่าต่ำไว้ให้แล้ว"""
+    with _gpu_lock:
+        _gpu_hold.pop(user_id, None)
+
+
+def _is_low(q):
+    """ค่าในไฟล์เป็นค่าต่ำของโหมดนี้ (จอที่โปรแกรมเปิด เขียนค่าที่ใช้อยู่กลับลงไฟล์ตอนปิดจอ)"""
+    return (q.get("GraphicsQualityLevel") == 1 and q.get("SavedQualityLevel") == 1
+            and q.get("FramerateCap") in gpu_saver.FPS_CHOICES)
+
+
+def gpu_guard_once():
+    """ไม่มีจอกำลังเปิด: เอาแฟล็กออก และคืนค่ากราฟิก/FPS ของผู้ใช้ ถ้าไฟล์เป็นค่าต่ำของเรา
+    ถ้าไฟล์เป็นค่าอื่น (ผู้ใช้ปรับในเกมที่เปิดเอง) จำเป็นค่าใหม่ของผู้ใช้"""
+    with _gpu_lock:
+        now = time.time()
+        for uid in [u for u, t in _gpu_hold.items() if t < now]:
+            _gpu_hold.pop(uid)
+        if _gpu_hold:
+            return
+        g = load_settings().get("gpuSaver") or {}
+        if not g.get("enabled"):
+            return
+        gpu_saver.apply_flags(False, None)
+        q = gpu_saver.read_quality()
+        if not q:
+            return
+        backup = g.get("backup") or {}
+        if _is_low(q):
+            want = dict({"FramerateCap": -1}, **backup)
+            if any(q.get(k) != v for k, v in want.items()):
+                gpu_saver.set_quality(want)
+        elif q != backup:
+            set_setting("gpuSaver", dict(g, backup=q))
+
+
+def gpu_guard_loop():
+    while True:
+        try:
+            gpu_guard_once()
+        except Exception as ex:
+            log(f"คืนค่ากราฟิกเดิมไม่ได้ ({ex})")
+        time.sleep(2)
 
 
 def small_window_setting():
@@ -1000,7 +1068,7 @@ def launch_one(user_id, target, force=False, verify=False, gen=None, qid=None):
     except Exception as ex:
         log(f"ตั้งค่าขนาดจอของ Roblox ไม่ได้ ({ex})")
     try:
-        prepare_gpu()
+        prepare_gpu(user_id)
     except Exception as ex:
         log(f"ตั้งค่าโหมดประหยัด GPU ไม่ได้ ({ex})")
     if qid is not None:
@@ -1067,6 +1135,7 @@ def wait_window(job):
                 shown = handed[:1]
         if shown:
             job["shown"] = shown
+            release_gpu(uid)
             log(f"{name}: เปิดแล้วใน {now - start:.0f} วินาที (PID {', '.join(map(str, shown))})")
             minimize_launched(name, shown, uid)
             return True
@@ -1602,17 +1671,21 @@ class Handler(BaseHTTPRequestHandler):
                     g["fps"] = data["fps"]
                 backup = old.get("backup")
                 if g["enabled"]:
-                    if backup is None:
-                        backup = gpu_saver.read_quality() or {}
-                    gpu_saver.apply_flags(True, g["fps"])
-                    gpu_saver.set_quality(gpu_saver.low_settings(g["fps"]))
+                    # จำค่าของผู้ใช้ไว้ (ค่าต่ำใส่เฉพาะตอนโปรแกรมเปิดจอ แล้วคืนให้เอง)
+                    q = gpu_saver.read_quality() or {}
+                    if backup is None or q and not _is_low(q):
+                        backup = q
                 else:
-                    gpu_saver.apply_flags(False, g["fps"])
-                    # backup ที่จำไว้ก่อนรุ่นนี้ไม่มี FramerateCap: คืนเป็นไม่จำกัด (-1 ค่าเริ่มต้นของ Roblox)
-                    gpu_saver.set_quality(dict({"FramerateCap": -1}, **(backup or {})))
+                    with _gpu_lock:
+                        _gpu_hold.clear()
+                        gpu_saver.apply_flags(False, g["fps"])
+                        q = gpu_saver.read_quality() or {}
+                        if backup is not None and _is_low(q):
+                            # backup ที่จำไว้ก่อนรุ่นนี้ไม่มี FramerateCap: คืนเป็นไม่จำกัด (-1 ค่าเริ่มต้นของ Roblox)
+                            gpu_saver.set_quality(dict({"FramerateCap": -1}, **backup))
                     backup = None
                 set_setting("gpuSaver", dict(g, backup=backup))
-                log(f"โหมดประหยัด GPU: {'เปิด (FPS ' + str(g['fps']) + ', กราฟิกต่ำสุด) มีผลกับจอที่เปิดใหม่' if g['enabled'] else 'ปิด (คืนค่ากราฟิกเดิม) มีผลกับจอที่เปิดใหม่'}")
+                log(f"โหมดประหยัด GPU: {'เปิด (FPS ' + str(g['fps']) + ', กราฟิกต่ำสุด) มีผลเฉพาะจอที่เปิดจากโปรแกรม' if g['enabled'] else 'ปิด (คืนค่ากราฟิกเดิม) มีผลกับจอที่เปิดใหม่'}")
                 return self._json({"ok": True})
             if self.path == "/api/ram/trim":
                 ram_util.trim_now()
@@ -1693,6 +1766,7 @@ if __name__ == "__main__":
                    is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
                    log=log, settings=load_settings().get("antiAfk"))
     gpu_mem.start()
+    threading.Thread(target=gpu_guard_loop, daemon=True).start()
     ram_util.start(get_windows=ram_windows, limit_for=ram_limit_for,
                    is_busy=lambda: bool(state["queue"]),
                    log=log, saved=load_settings().get("ram"))
