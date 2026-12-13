@@ -124,6 +124,47 @@ def restore(hwnd):
         _force_rect(hwnd, n.left, n.top, n.right - n.left, n.bottom - n.top)
 
 
+u32.IsZoomed.argtypes = [wt.HWND]
+MIN_W, MIN_H = 816, 638  # ขนาดเล็กสุดที่ Windows บังคับให้ Roblox
+
+
+def keep_small_on_restore(get_pids, interval=0.25, refresh=3.0):
+    """เฝ้าจอ Roblox ที่พับไว้: ถ้าผู้ใช้คืนจอเอง (คลิก taskbar / Alt+Tab) Windows จะขยายจอที่เล็กกว่า
+    816x638 กลับเป็น 816x638 จึงจำขนาดปกติตอนพับไว้ แล้วตั้งกลับทันทีที่จอถูกคืน
+    get_pids: ฟังก์ชันคืน pid ของ Roblox ทั้งหมด (เรียกทุก refresh วินาที)"""
+    def loop():
+        pids, at, small = [], 0.0, {}  # small: {hwnd: (x, y, w, h)} ขนาดปกติของจอเล็กที่พับอยู่
+        while True:
+            try:
+                if time.time() - at > refresh:
+                    pids, at = get_pids(), time.time()
+                live = set(main_windows(pids).values())
+                for hwnd in list(small):
+                    if hwnd not in live:
+                        small.pop(hwnd)
+                for hwnd in live:
+                    if u32.IsIconic(hwnd):
+                        wp = WINDOWPLACEMENT()
+                        wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+                        u32.GetWindowPlacement(hwnd, ctypes.byref(wp))
+                        n = wp.rcNormalPosition
+                        w, h = n.right - n.left, n.bottom - n.top
+                        if w < MIN_W or h < MIN_H:
+                            small[hwnd] = (n.left, n.top, w, h)
+                        else:
+                            small.pop(hwnd, None)
+                    elif hwnd in small:
+                        rect = small.pop(hwnd)
+                        if not u32.IsZoomed(hwnd):  # พับจากเต็มจอ คืนเป็นเต็มจอ ไม่ต้องตั้งขนาด
+                            _force_rect(hwnd, *rect)
+            except Exception:
+                pass
+            time.sleep(interval)
+
+    import threading
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def work_area():
     """พื้นที่จอหลักที่ไม่รวม taskbar (left, top, right, bottom)"""
     r = wt.RECT()

@@ -1409,6 +1409,10 @@ class Handler(BaseHTTPRequestHandler):
                 # เช็คชื่อ exe ของ pid ตรงๆ เร็วกว่าเรียก tasklist ทั้งเครื่อง
                 if not (hc.get_exe_path(pid) or "").lower().endswith("\\" + hc.PROCESS_NAME.lower()):
                     return self._json({"error": "ไม่ใช่โปรเซส Roblox"}, 400)
+                # แสดงจอ: ตั้งเป็นขนาด/ตำแหน่งที่เซ็ทไว้ในโปรแกรม (ถ้าเปิด "จอเล็ก") แล้วดึงขึ้นมาด้านหน้า
+                acc = account_for_pid(pid) if small_window_setting()["enabled"] else None
+                if acc:
+                    window_util.place_window(pid, layout_rect(acc["userId"]))
                 window_util.focus(pid)
                 return self._json({"ok": True})
             if self.path == "/api/kill":
@@ -1455,6 +1459,7 @@ if __name__ == "__main__":
     anti_afk.start(get_pids=lambda: [p["pid"] for p in hc.list_roblox()],
                    is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
                    log=log, settings=load_settings().get("antiAfk"))
+    window_util.keep_small_on_restore(lambda: [p["pid"] for p in hc.list_roblox()])
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=latest_version, daemon=True).start()
     url = f"http://{HOST}:{PORT}"

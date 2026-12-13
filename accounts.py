@@ -313,7 +313,7 @@ def prefetch(user_id, target):
             cookie = _dec(_get(user_id)["cookie"])
         proxy = proxy_for(user_id)
         parse_target(target, cookie, proxy)
-        _prefetched[user_id] = (time.time(), target, proxy, _auth_ticket(cookie, proxy))
+        _prefetched[user_id] = (time.time(), target, proxy, _auth_ticket(cookie))
     except Exception:
         pass
 
@@ -329,7 +329,9 @@ def launch(user_id, target):
         if pre and pre[1] == target and pre[2] == proxy and time.time() - pre[0] < PREFETCH_MAX_AGE:
             ticket = pre[3]
         else:
-            ticket = _auth_ticket(cookie, proxy)
+            # ตั๋วเข้าเกมต้องขอแบบต่อตรงเสมอ: ตัว Roblox แลกตั๋ว (authentication-ticket/redeem) จาก IP ของเครื่องนี้
+            # ถ้าขอผ่าน Proxy (IP ต่างกัน) Roblox จะตอบ 403 "An error was encountered during authentication"
+            ticket = _auth_ticket(cookie)
     except proxy_util.ProxyError:
         raise
     except Exception:
